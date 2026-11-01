@@ -1,0 +1,78 @@
+// MHN (Multi-Hand Notation)
+// MHN is a 2D matrix of hand/throw pairs. Each row of the matrix is a list of
+// throws that a particular hand is to make in the juggling pattern. A column
+// corresponds to a time at which throws occur. The hand/throw pair tells the
+// hand the destination of the ball. It specifies the destination hand, which
+// could even be the same hand, and the destination time (obviously a future
+// time). It is up to the person controlling the hand to make the proper throw
+// to make this happen. Accurate throws are crucial to juggling.
+
+// MHN+ (Multi-Hand Notation extended to support multiplexing)
+// MHN+ is a 3D matrix of hand/throw pairs. Instead of allowing only one ball
+// to be thrown at a time from a hand, multiple balls are allowed. This adds
+// a third dimension to the matrix called multiplex slot. For example, suppose
+// you are holding two balls in one hand. Then the MHN+ matrix would be
+// [[[ [0,1], [0,1] ]]].
+// If you hold two balls in each hand, another row is used to represent the
+// other (right) hand:
+// [[[ [0,1], [0,1] ]],
+//  [[ [1,1], [1,1] ]]]
+// Now suppose you juggle all four balls in a synchronized fountain.
+// [[[ [0,2], [0,0] ]],
+//  [[ [1,2], [1,0] ]]]
+// The hand/throw pairs with 0 throw-height can be discarded now. That makes
+// sense because this is no longer a multiplex pattern, so there should be no
+// need for multiplex slots.
+// [[[ [0,2] ]],
+//  [[ [1,2] ]]]
+//
+// Phases, Rows, and Hands
+// So what if you juggle four balls in an asynchronous fountain? In this pattern,
+// your hands never throw at the same time, they alternate throws. How is this
+// going to be notated? We could insert those ugly zero-throw-height pairs if
+// forced to represent each hand with a row. But this is not only ugly, it is
+// wasteful. We are all for simplification here. So what if the pattern consists
+// of just one row and this row now corresponds to both hands. The two hands
+// share the row (alternating each column) and agree on which hand goes first.
+// Naturally, the destination hand becomes a function of time as well as
+// the row, so it is a bit harder to figure out how to make each throw.
+// But look how simple our pattern becomes now!
+// [[[ [0,4] ]]]   (with 2 phases)
+// Yes, we changed the 2's to a single 4. It would be very hard to juggle this
+// pattern with only one hand. Thankfully, God gave us two. 
+// This is a simple of example of a multi-phase pattern, in this case there are
+// two phases, one for each hand. But if you juggle with someone else, you now
+// have four hands and could have four phases.  Or, if you like you can have
+// three phases. You just have to agree on an order and then figure out where
+// each throw must go to execute the pattern. Oh, the possibilities!
+
+// A fun 16-club passing pattern with five jugglers can be represented as
+// [[ [[0,19]], [[0,15]], [[0,15]], [[0,15]] ]] (with 10 phases)
+// The five jugglers form a pentagon or the corners of a five-pointed star.
+// The order of hands is clockwise, every other juggler, while alternating R/L.
+// That means the first pass (19) is thrown as a double to the 2nd juggler on
+// the passers right (or you could say the 3rd juggler on the passer's left).
+// That juggler seeing the incoming double then passes a double (19) to the
+// 2nd juggler on his right, and so on. All jugglers are doing a 4 count with
+// the pass being a double.
+//
+// Representing a slow-fast pattern using MHN
+// Consider the simple 3 count versus 4 count slow-fast pattern with 2 jugglers, A
+// and B. A is slow, passing in a 3 count (pass, self, self). B is fast, passing
+// in a 4 count (pass, self, self, self). B must go fast enough and A must go slow
+// enough that their passes synchronize. To represent this in MHN we'll need to
+// calculate the minimum required common beats, i.e. the LCM of all the counts.
+// LCM(3,4) = 12. So the MHN matrix has 12 beats or columns and 2 rows, with the
+// understanding that hands alternate R/L. We'll use shorthand MHN this time.
+// [[ B9, 0, 0, 0, A12, 0, 0, 0, A12, 0, 0, 0],
+//  [ A12, 0, 0, B9, 0, 0, B9, 0, 0, B9, 0, 0]]
+// We use 0 to indicate no-throw beats. These beats are very fast, so we will
+// naturally have lots of no-throw beats in between throws. Notice that only
+// the first throws, which are passes, are synchronized. The shorthand MHN
+// labels rows A, B, C, etc. representing throw-sites. In this case, the throw-
+// sites A and B represent jugglers A and B with R/L alternating hands. So
+// B9 would be the same as (1,9) in MHN and 0 is the same as (0,0) or (1,0) in
+// MHN, depending on the row. Notice that the throw-heights become very large
+// due to the much faster beats. Juggler A's throw-height of 12 is just thrown
+// as a slow or lofty single. Juggler B's throw-height of 9 is just thrown as
+// a fast single.

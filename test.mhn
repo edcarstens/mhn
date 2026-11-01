@@ -1,0 +1,25 @@
+{
+  "rows": 2,
+  "cols": 6,
+  "muxMax": 1,
+  "ops": [
+    {
+      "op": "slowFast",
+      "rows": [
+        {
+          "name": "AL",
+          "count": 2,
+          "syncBeat": 0,
+          "objects": 1
+        },
+        {
+          "name": "AR",
+          "count": 2,
+          "syncBeat": 1,
+          "objects": 2
+        }
+      ],
+      "objects": 3
+    }
+  ]
+}
