@@ -1,3 +1,5 @@
+"""HTTP service and calculation engine for Multi-Hand Notation patterns."""
+
 import copy
 import json
 import math
@@ -34,10 +36,10 @@ def lcm(a, b):
 def build_matrix(rows, cols, mux_max):
     return [
         [
-            [[0, 0] for _ in range(mux_max)]
+            [[row, 0] for _ in range(mux_max)]
             for _ in range(cols)
         ]
-        for _ in range(rows)
+        for row in range(rows)
     ]
 
 
@@ -140,35 +142,14 @@ def evaluate_validity(matrix, period):
     }
 
 
-def parse_input(value):
-    if not value:
-        return {}
-    if isinstance(value, dict):
-        return value
-    text = str(value).strip()
-    if not text:
-        return {}
-    try:
-        parsed = json.loads(text)
-        return parsed if isinstance(parsed, dict) else {}
-    except json.JSONDecodeError:
-        values = parse_qs(text, keep_blank_values=True)
-        return {key: items[-1] for key, items in values.items()}
-
-
-def canonicalize_payload(payload):
-    size = payload.get("size", {}) if isinstance(payload.get("size", {}), dict) else {}
-    mhn = payload.get("mhn", {}) if isinstance(payload.get("mhn", {}), dict) else {}
-    rows = as_index(payload.get("rows", size.get("rows", mhn.get("rows", 1))), 1)
-    cols = as_index(payload.get("cols", size.get("cols", mhn.get("cols", 1))), 1)
-    mux_max = as_index(
-        payload.get("muxMax", size.get("muxMax", mhn.get("muxMax", 1))), 1
-    )
-    operations = payload.get("ops", payload.get("instructions", payload.get("steps", [])))
-    return max(rows, 1), max(cols, 1), max(mux_max, 1), operations if isinstance(operations, list) else []
-
-
 def apply_cyclic(matrix, operation):
+    """Rotate matrix columns cyclically.
+
+    :param matrix: MHN matrix to transform.
+    :param operation: Operation containing optional ``shift``, ``direction``,
+        and ``row`` fields.
+    :return: A transformed matrix copy.
+    """
     result = clone_matrix(matrix)
     rows, cols = len(matrix), len(matrix[0])
     shift = as_number(operation.get("shift", operation.get("amount", 1)), 1)
@@ -185,6 +166,7 @@ def apply_cyclic(matrix, operation):
 
 
 def apply_global_translation(matrix, delta):
+    """Add a literal height delta to every matrix entry."""
     result = clone_matrix(matrix)
     for row_index, row in enumerate(result):
         for column in row:
@@ -211,6 +193,7 @@ def valid_coordinate(matrix, point):
 
 
 def apply_permutation_cycle(matrix, operation):
+    """Permute entries while preserving their absolute landing times."""
     cycles = operation.get("cycles", operation.get("permutation", []))
     result = clone_matrix(matrix)
     if not isinstance(cycles, list):
@@ -247,6 +230,7 @@ def apply_permutation_cycle(matrix, operation):
 
 
 def apply_local_translation(matrix, operation):
+    """Translate one throw by one matrix period per delta."""
     result = clone_matrix(matrix)
     row = as_index(operation.get("row", operation.get("r", 0)), 0)
     column = as_index(operation.get("col", operation.get("c", 0)), 0)
@@ -262,6 +246,11 @@ def apply_local_translation(matrix, operation):
 
 
 def apply_row_translation(matrix, operation):
+    """Translate every entry in a legal self-contained row.
+
+    :raises ValueError: If the row or integer delta is invalid, or the row
+        contains a throw targeting another row.
+    """
     row = as_index(operation.get("row", operation.get("r", 0)), 0)
     delta = as_number(operation.get("delta", operation.get("amount", 1)), 1)
     if not float(delta).is_integer():
@@ -287,6 +276,7 @@ def apply_row_translation(matrix, operation):
 
 
 def apply_slow_fast(operation, requested_cols=None):
+    """Construct a slow-fast matrix from row specifications."""
     row_specs = operation.get("rows")
     legacy = not isinstance(row_specs, list) or not row_specs
     if legacy:
@@ -322,9 +312,6 @@ def apply_slow_fast(operation, requested_cols=None):
         len(normalized),
     )
     matrix = build_matrix(effective_rows, cols, 1)
-    for row_index, row in enumerate(matrix):
-        for column in row:
-            column[0] = [row_index, 0]
     total_objects = as_number(operation.get("objects", operation.get("total", 3)), 3)
     default_row_objects = total_objects / len(normalized)
     for spec in normalized:
@@ -350,7 +337,7 @@ def coordinate_key(point):
     return tuple(as_index(value, 0) for value in values[:3])
 
 
-def simplify_permutations(payload):
+def _simplify_permutations(payload):
     simplified = copy.deepcopy(payload)
     operations = simplified.get("ops", [])
     if not isinstance(operations, list):
@@ -450,117 +437,194 @@ def simplify_permutations(payload):
     return simplified
 
 
-def apply_operation(matrix, operation):
-    operation = operation if isinstance(operation, dict) else {}
-    op = operation.get("op", operation.get("type", operation.get("kind")))
-    if op in ("cyclic", "phaseShift"):
-        return apply_cyclic(matrix, operation)
-    if op == "global":
-        return apply_global_translation(
-            matrix, as_number(operation.get("delta", operation.get("amount", 1)), 1)
+class MHNCalculator:
+    """Calculate MHN matrices from explicit JSON payloads.
+
+    The calculator uses top-level ``rows``, ``cols``, ``muxMax``, and ``ops``
+    fields. Each operation is applied in order to a fresh matrix.
+    """
+
+    @staticmethod
+    def parse_input(value):
+        """Parse a JSON object or URL-encoded request value.
+
+        :param value: Request body, query value, or already-parsed mapping.
+        :return: A dictionary payload; an empty dictionary for empty input.
+        :rtype: dict
+        """
+        if not value:
+            return {}
+        if isinstance(value, dict):
+            return value
+        text = str(value).strip()
+        if not text:
+            return {}
+        try:
+            parsed = json.loads(text)
+            return parsed if isinstance(parsed, dict) else {}
+        except json.JSONDecodeError:
+            values = parse_qs(text, keep_blank_values=True)
+            return {key: items[-1] for key, items in values.items()}
+
+    @staticmethod
+    def canonicalize_payload(payload):
+        """Normalize the calculator's top-level payload fields.
+
+        :param payload: Parsed request payload.
+        :type payload: dict
+        :return: ``(rows, cols, mux_max, operations)``.
+        :rtype: tuple[int, int, int, list]
+        """
+        rows = as_index(payload.get("rows", 1), 1)
+        cols = as_index(payload.get("cols", 1), 1)
+        mux_max = as_index(payload.get("muxMax", 1), 1)
+        operations = payload.get("ops", [])
+        return (
+            max(rows, 1),
+            max(cols, 1),
+            max(mux_max, 1),
+            operations if isinstance(operations, list) else [],
         )
-    if op == "local":
-        return apply_local_translation(matrix, operation)
-    if op in ("rowTranslation", "rowTranslate"):
-        return apply_row_translation(matrix, operation)
-    if op in ("permute", "permutation", "permuteCycle", "permutationCycle"):
-        return apply_permutation_cycle(matrix, operation)
-    if op == "simplifyPermutations":
-        return matrix
-    if op == "slowFast":
-        return apply_slow_fast(operation, len(matrix[0]))[0]
-    raise ValueError(f"Unsupported operation: {op}")
 
+    @staticmethod
+    def simplify_permutations(payload):
+        """Compact local translations and permutations in a payload.
 
-def row_names_for_operations(operations, rows):
-    names = [chr(65 + index) for index in range(rows)]
-    for operation in operations:
-        if not isinstance(operation, dict) or operation.get(
-            "op", operation.get("type", operation.get("kind"))
-        ) != "slowFast":
-            continue
-        specs = operation.get("rows")
-        if not isinstance(specs, list):
-            continue
-        for index, spec in enumerate(specs):
-            if not isinstance(spec, dict) or "name" not in spec:
-                continue
-            row = as_index(spec.get("row", spec.get("index", index)), index)
-            if 0 <= row < rows and str(spec["name"]).strip():
-                names[row] = str(spec["name"]).strip()
-    return names
+        :param payload: Payload containing one setup operation and supported
+            transformation operations.
+        :type payload: dict
+        :return: An equivalent compact payload.
+        :raises ValueError: If unsupported operations are present.
+        """
+        return _simplify_permutations(payload)
 
+    @staticmethod
+    def apply_operation(matrix, operation):
+        """Apply one operation to an MHN matrix.
 
-def normalize_request(input_value):
-    payload = parse_input(input_value)
-    rows, cols, mux_max, operations = canonicalize_payload(payload)
-    simplify_requested = bool(payload.get("simplifyPermutations", False))
-    if any(
-        isinstance(operation, dict)
-        and operation.get("op", operation.get("type", operation.get("kind")))
-        == "simplifyPermutations"
-        for operation in operations
-    ):
-        simplify_requested = True
-        operations = [
-            operation
-            for operation in operations
-            if not (
-                isinstance(operation, dict)
-                and operation.get("op", operation.get("type", operation.get("kind")))
-                == "simplifyPermutations"
+        :param matrix: Current matrix.
+        :param operation: Operation dictionary.
+        :return: The transformed matrix.
+        :raises ValueError: If the operation is unsupported or invalid.
+        """
+        operation = operation if isinstance(operation, dict) else {}
+        op = operation.get("op", operation.get("type", operation.get("kind")))
+        if op in ("cyclic", "phaseShift"):
+            return apply_cyclic(matrix, operation)
+        if op == "global":
+            return apply_global_translation(
+                matrix, as_number(operation.get("delta", operation.get("amount", 1)), 1)
             )
-        ]
-    original_result = None
-    if simplify_requested:
-        original_payload = copy.deepcopy(payload)
-        original_payload["ops"] = operations
-        original_payload.pop("simplifyPermutations", None)
-        original_result = normalize_request(original_payload)
-        payload = simplify_permutations({**payload, "ops": operations})
-        payload.pop("simplifyPermutations", None)
-        rows, cols, mux_max, operations = canonicalize_payload(payload)
-    matrix = build_matrix(rows, cols, mux_max)
-    for operation in operations:
-        matrix = apply_operation(matrix, operation)
-    period = len(matrix[0]) if matrix else cols
-    result = evaluate_validity(matrix, period)
-    if (
-        original_result is not None
-        and (
-            original_result["matrix"] != matrix
-            or original_result["period"] != period
-        )
-    ):
-        raise ValueError(
-            "Permutation simplification failed equivalence verification; "
-            "the original and compact matrices differ."
-        )
-    response = {
-        "rows": rows,
-        "cols": cols,
-        "muxMax": mux_max,
-        "matrix": matrix,
-        "period": period,
-        "total": result["total"],
-        "objects": result["objects"],
-        "integerCount": result["integerCount"],
-        "rowBalance": result["rowBalance"],
-        "operations": operations,
-        "summary": {
-            "mode": "MHN",
+        if op == "local":
+            return apply_local_translation(matrix, operation)
+        if op in ("rowTranslation", "rowTranslate"):
+            return apply_row_translation(matrix, operation)
+        if op in ("permute", "permutation", "permuteCycle", "permutationCycle"):
+            return apply_permutation_cycle(matrix, operation)
+        if op == "simplifyPermutations":
+            return matrix
+        if op == "slowFast":
+            return apply_slow_fast(operation, len(matrix[0]))[0]
+        raise ValueError(f"Unsupported operation: {op}")
+
+    @staticmethod
+    def row_names_for_operations(operations, rows):
+        """Extract display names from slow-fast row specifications."""
+        names = [chr(65 + index) for index in range(rows)]
+        for operation in operations:
+            if not isinstance(operation, dict) or operation.get(
+                "op", operation.get("type", operation.get("kind"))
+            ) != "slowFast":
+                continue
+            specs = operation.get("rows")
+            if not isinstance(specs, list):
+                continue
+            for index, spec in enumerate(specs):
+                if not isinstance(spec, dict) or "name" not in spec:
+                    continue
+                row = as_index(spec.get("row", spec.get("index", index)), index)
+                if 0 <= row < rows and str(spec["name"]).strip():
+                    names[row] = str(spec["name"]).strip()
+        return names
+
+    def calculate(self, input_value):
+        """Calculate an MHN response from a request payload.
+
+        :param input_value: JSON text, query text, or parsed payload.
+        :return: Matrix, validation, operation, and display metadata.
+        :rtype: dict
+        """
+        payload = self.parse_input(input_value)
+        rows, cols, mux_max, operations = self.canonicalize_payload(payload)
+        simplify_requested = bool(payload.get("simplifyPermutations", False))
+        if any(
+            isinstance(operation, dict)
+            and operation.get("op", operation.get("type", operation.get("kind")))
+            == "simplifyPermutations"
+            for operation in operations
+        ):
+            simplify_requested = True
+            operations = [
+                operation
+                for operation in operations
+                if not (
+                    isinstance(operation, dict)
+                    and operation.get("op", operation.get("type", operation.get("kind")))
+                    == "simplifyPermutations"
+                )
+            ]
+        original_result = None
+        if simplify_requested:
+            original_payload = copy.deepcopy(payload)
+            original_payload["ops"] = operations
+            original_payload.pop("simplifyPermutations", None)
+            original_result = self.calculate(original_payload)
+            payload = self.simplify_permutations({**payload, "ops": operations})
+            payload.pop("simplifyPermutations", None)
+            rows, cols, mux_max, operations = self.canonicalize_payload(payload)
+        matrix = build_matrix(rows, cols, mux_max)
+        for operation in operations:
+            matrix = self.apply_operation(matrix, operation)
+        period = len(matrix[0]) if matrix else cols
+        result = evaluate_validity(matrix, period)
+        if (
+            original_result is not None
+            and (
+                original_result["matrix"] != matrix
+                or original_result["period"] != period
+            )
+        ):
+            raise ValueError(
+                "Permutation simplification failed equivalence verification; "
+                "the original and compact matrices differ."
+            )
+        response = {
+            "rows": rows,
+            "cols": cols,
+            "muxMax": mux_max,
+            "matrix": matrix,
             "period": period,
-            "totalThrows": sum_throws(matrix),
-            "objectCount": result["objects"],
-        },
-    }
-    response["rowNames"] = row_names_for_operations(operations, rows)
-    if simplify_requested:
-        response["simplifiedPayload"] = payload
-    return response
+            "total": result["total"],
+            "objects": result["objects"],
+            "integerCount": result["integerCount"],
+            "rowBalance": result["rowBalance"],
+            "operations": operations,
+            "summary": {
+                "mode": "MHN",
+                "period": period,
+                "totalThrows": sum_throws(matrix),
+                "objectCount": result["objects"],
+            },
+        }
+        response["rowNames"] = self.row_names_for_operations(operations, rows)
+        if simplify_requested:
+            response["simplifiedPayload"] = payload
+        return response
 
 
 class RequestHandler(BaseHTTPRequestHandler):
+    calculator = MHNCalculator()
+
     def send_json(self, status, payload):
         body = json.dumps(payload, indent=2).encode("utf-8")
         self.send_response(status)
@@ -575,7 +639,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             query = parse_qs(parsed.query)
             raw = next((query[key][0] for key in ("data", "json", "payload") if key in query), "")
             try:
-                self.send_json(200, normalize_request(raw))
+                self.send_json(200, self.calculator.calculate(raw))
             except (TypeError, ValueError, ZeroDivisionError) as error:
                 self.send_json(400, {"error": str(error)})
             return
@@ -590,7 +654,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", "0"))
             body = self.rfile.read(length).decode("utf-8")
             try:
-                self.send_json(200, normalize_request(body))
+                self.send_json(200, self.calculator.calculate(body))
             except (TypeError, ValueError, ZeroDivisionError) as error:
                 self.send_json(400, {"error": str(error)})
             return

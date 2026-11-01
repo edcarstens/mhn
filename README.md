@@ -13,9 +13,22 @@ python server.py
 
 Open <http://localhost:3000/>.
 
-The API accepts the same `GET /api?data=...` and `POST /api` JSON requests as
-the Node.js version. Supported operations are `cyclic`/`phaseShift`, `global`,
-`local`, `rowTranslation`, `permute`, and `slowFast`.
+The API accepts `GET /api?data=...` and `POST /api` JSON requests. Payloads use
+top-level `rows`, `cols`, `muxMax`, and `ops` fields. Supported operations are
+`cyclic`/`phaseShift`, `global`, `local`, `rowTranslation`, `permute`, and
+`slowFast`.
+
+The calculation engine is exposed as `server.MHNCalculator` for Python
+callers:
+
+```python
+from server import MHNCalculator
+
+result = MHNCalculator().calculate(payload)
+```
+
+Its public methods use Sphinx-style docstrings. The HTTP handler owns one
+calculator instance and calls `calculate` directly.
 
 For `slowFast`, `cols` may be any positive multiple of the LCM of the row
 counts. Throws are placed at `syncBeat`, then every `count` columns, and their

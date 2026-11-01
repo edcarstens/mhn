@@ -4,6 +4,12 @@ import server
 
 
 class RowTranslationTests(unittest.TestCase):
+    def test_matrix_placeholders_target_their_source_row(self):
+        matrix = server.build_matrix(2, 1, 1)
+
+        self.assertEqual(matrix[0][0][0], [0, 0])
+        self.assertEqual(matrix[1][0][0], [1, 0])
+
     def test_positive_translation_updates_zero_entries_and_keeps_row_destination(self):
         matrix = server.build_matrix(3, 2, 2)
         matrix[2][0][0] = [2, 4]
@@ -91,18 +97,49 @@ class PermutationTests(unittest.TestCase):
             ],
         }
 
-        response = server.normalize_request(
+        response = server.MHNCalculator().calculate(
             {**payload, "simplifyPermutations": True}
         )
 
-        self.assertEqual(response["matrix"], server.normalize_request(payload)["matrix"])
+        self.assertEqual(
+            response["matrix"], server.MHNCalculator().calculate(payload)["matrix"]
+        )
         self.assertIn("simplifiedPayload", response)
         self.assertEqual(
             response["simplifiedPayload"]["ops"][0]["op"], "slowFast"
         )
 
+    def test_local_translation_from_empty_row_keeps_source_destination(self):
+        response = server.MHNCalculator().calculate(
+            {
+                "rows": 2,
+                "cols": 2,
+                "ops": [{"op": "local", "row": 1, "col": 0, "delta": 1}],
+            }
+        )
+
+        self.assertEqual(response["matrix"][1][0][0], [1, 2])
+
 
 class SlowFastTests(unittest.TestCase):
+    def test_payload_uses_only_top_level_dimensions_and_operations(self):
+        payload = {
+            "size": {"rows": 9, "cols": 9, "muxMax": 9},
+            "mhn": {"rows": 8, "cols": 8, "muxMax": 8},
+            "rows": 2,
+            "cols": 6,
+            "muxMax": 1,
+            "ops": [],
+            "instructions": [
+                {"op": "global", "delta": 99},
+            ],
+        }
+
+        rows, cols, mux_max, operations = server.MHNCalculator().canonicalize_payload(payload)
+
+        self.assertEqual((rows, cols, mux_max), (2, 6, 1))
+        self.assertEqual(operations, [])
+
     def test_requested_multiple_of_lcm_preserves_columns_names_and_sync_beats(self):
         payload = {
             "rows": 2,
@@ -120,7 +157,7 @@ class SlowFastTests(unittest.TestCase):
             ],
         }
 
-        response = server.normalize_request(payload)
+        response = server.MHNCalculator().calculate(payload)
 
         self.assertEqual(response["period"], 6)
         self.assertEqual(response["rowNames"], ["AL", "AR"])
@@ -154,7 +191,21 @@ class SlowFastTests(unittest.TestCase):
         }
 
         with self.assertRaisesRegex(ValueError, "multiple of the slow-fast LCM"):
-            server.normalize_request(payload)
+            server.MHNCalculator().calculate(payload)
+
+
+class MHNCalculatorTests(unittest.TestCase):
+    def test_calculator_class_matches_module_api(self):
+        payload = {
+            "rows": 1,
+            "cols": 2,
+            "muxMax": 1,
+            "ops": [{"op": "local", "row": 0, "col": 0, "delta": 1}],
+        }
+
+        calculator = server.MHNCalculator()
+
+        self.assertEqual(calculator.calculate(payload), server.MHNCalculator().calculate(payload))
 
 
 if __name__ == "__main__":

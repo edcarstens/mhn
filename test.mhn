@@ -9,13 +9,13 @@
         {
           "name": "AL",
           "count": 2,
-          "syncBeat": 0,
+          "syncBeat": 1,
           "objects": 1
         },
         {
           "name": "AR",
           "count": 2,
-          "syncBeat": 1,
+          "syncBeat": 0,
           "objects": 2
         }
       ],
