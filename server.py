@@ -4,13 +4,114 @@ import copy
 import json
 import math
 import os
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs
+
+from flask import Flask, jsonify, request, send_from_directory
 
 
 PORT = int(os.environ.get("PORT", "3000"))
 ROOT = Path(__file__).resolve().parent
+app = Flask(__name__, static_folder=None)
+
+HELP_DOCUMENTATION = {
+    "service": "MHN Calculator",
+    "endpoint": {
+        "url": "/api",
+        "methods": ["GET", "POST"],
+        "post": "Send a JSON object. A help request returns this documentation.",
+        "get": "Use the data, json, or payload query parameter with a JSON object. Help is supported with op=help.",
+    },
+    "payload": {
+        "rows": "Number of matrix rows (positive integer, default 1).",
+        "cols": "Number of matrix columns (positive integer, default 1).",
+        "muxMax": "Maximum slots per matrix cell (positive integer, default 1).",
+        "ops": "Operations applied in order to a fresh matrix.",
+    },
+    "gui": {
+        "getting_started": [
+            "Edit the JSON payload in the text box, or load a sample.",
+            "Click Calculate MHN to send the payload and display the matrix.",
+            "The Result panel shows the complete server response.",
+        ],
+        "matrix": [
+            "Click a matrix entry to select or deselect it.",
+            "+ Period and - Period change the selected throw heights by one period; translation amounts must be integers.",
+            "Permute cycles two or more selected entries in their selection order.",
+            "The row +1 and -1 buttons apply an integer row translation when that row is eligible.",
+            "Clear selection removes all selected entries.",
+        ],
+        "workflow": [
+            "Undo and Redo restore changes made through the matrix controls.",
+            "Compact combines repeated row and local translations and simplifies supported permutations.",
+            "Load Pattern and Load Template let you choose an MHN file and calculate it.",
+        ],
+        "notation": [
+            "A matrix entry is [destination row, relative throw-height].",
+            "The destination row is where the throw lands; the relative throw-height is the number of beats from the source column to its landing column.",
+            "The displayed shorthand 0 means no throw and expands to [source row, 0]; [other row, 0] is an intermediate zero-height cross-row entry, not a no-throw entry.",
+            "Negative relative throw-heights are valid intermediate MHN values, often produced by permutations; they represent algebraic backward-time or antiball notation, not a physically backward-traveling ball.",
+            "Rows are labeled A, B, C, and so on unless a slowFast operation supplies names.",
+        ],
+    },
+    "operations": {
+        "help": {
+            "request": {"op": "help"},
+            "description": "Return this documentation dictionary.",
+        },
+        "cyclic": {
+            "request": {"op": "cyclic", "shift": 1, "direction": "right"},
+            "description": "Cyclically shift a row, or all rows when row is omitted.",
+            "fields": ["row", "shift", "direction"],
+            "alias": "phaseShift",
+        },
+        "global": {
+            "request": {"op": "global", "delta": 1},
+            "description": "Add delta to every throw height.",
+            "fields": ["delta"],
+        },
+        "local": {
+            "request": {"op": "local", "row": 0, "col": 0, "slot": 0, "delta": 1},
+            "description": "Add an integer number of periods to one selected throw.",
+            "fields": ["row", "col", "slot", "delta"],
+            "constraint": "delta must be an integer.",
+        },
+        "rowTranslation": {
+            "request": {"op": "rowTranslation", "row": 0, "delta": 1},
+            "description": "Translate every height in a self-contained row and set its destination to that row.",
+            "fields": ["row", "delta"],
+            "alias": "rowTranslate",
+            "constraint": "delta must be an integer, and all nonzero throws in the row must target that same row.",
+        },
+        "permute": {
+            "request": {"op": "permute", "cycles": [[0, 0], [1, 0]]},
+            "description": "Permute matrix coordinates while preserving absolute landing beats.",
+            "fields": ["cycles"],
+            "aliases": ["permutation", "permuteCycle", "permutationCycle"],
+        },
+        "slowFast": {
+            "request": {
+                "op": "slowFast",
+                "rows": [{"name": "A", "count": 4}, {"name": "B", "count": 5}],
+                "objects": 3,
+            },
+            "description": "Build a slow-fast pattern. Each row specifies count, syncBeat, name, and objects.",
+            "fields": ["rows", "objects", "aCount", "bCount", "syncBeat"],
+            "constraint": "The requested column count must be a positive multiple of the row-count LCM.",
+        },
+        "compact": {
+            "request": {"compact": True},
+            "description": "Compact repeated row/local translations and supported permutations, then verify equivalence.",
+            "fields": ["compact"],
+            "constraint": "At most one setup operation plus row/local translations and permutations can be compacted.",
+        },
+    },
+    "response": {
+        "calculation": "Returns matrix, period, totals, row balance, operations, and row names.",
+        "errors": "Invalid requests return HTTP 400 with an error string.",
+        "matrix": "matrix[row][column][slot] is [destination_row, relative_throw_height], where destination_row is the landing row and relative_throw_height is the number of beats from the source column to the landing column.",
+    },
+}
 
 
 def as_number(value, fallback):
@@ -236,6 +337,8 @@ def apply_local_translation(matrix, operation):
     column = as_index(operation.get("col", operation.get("c", 0)), 0)
     slot = as_index(operation.get("slot", operation.get("s", 0)), 0)
     delta = as_number(operation.get("delta", operation.get("amount", 1)), 1)
+    if not float(delta).is_integer():
+        raise ValueError("Local translation delta must be an integer.")
     delta *= len(result[0])
     if 0 <= row < len(result) and 0 <= column < len(result[row]) and 0 <= slot < len(result[row][column]):
         target = result[row][column][slot]
@@ -319,14 +422,19 @@ def apply_slow_fast(operation, requested_cols=None):
         if not 0 <= row < effective_rows:
             continue
         count = spec["count"] or 1
-        phase = as_index(spec["syncBeat"], 0) % count
+        if cols % count != 0:
+            raise ValueError(
+                f"Column count must be divisible by each slow-fast count ({count})."
+            )
+        interval = cols // count
+        phase = as_index(spec["syncBeat"], 0) % interval
         row_objects = (
             as_number(spec["objects"], default_row_objects)
             if spec["objects"] is not None
             else (total_objects if legacy else default_row_objects)
         )
-        height = count * row_objects
-        for beat in range(phase, cols, count):
+        height = interval * row_objects
+        for beat in range(phase, cols, interval):
             matrix[row][beat][0] = [spec["destination"], height]
     return matrix, cols, total_objects
 
@@ -337,7 +445,7 @@ def coordinate_key(point):
     return tuple(as_index(value, 0) for value in values[:3])
 
 
-def _simplify_permutations(payload):
+def _compact_payload(payload):
     simplified = copy.deepcopy(payload)
     operations = simplified.get("ops", [])
     if not isinstance(operations, list):
@@ -345,6 +453,7 @@ def _simplify_permutations(payload):
 
     original_at_current = {}
     local_operations = {}
+    row_operations = {}
     other_operations = []
 
     def ensure_coordinate(point):
@@ -377,6 +486,23 @@ def _simplify_permutations(payload):
             local_operations[original]["delta"] += delta
             continue
 
+        if operation_type in ("rowTranslation", "rowTranslate"):
+            row = as_index(operation.get("row", operation.get("r", 0)), 0)
+            delta = as_number(
+                operation.get("delta", operation.get("amount", 1)),
+                1,
+            )
+            if row not in row_operations:
+                row_operation = copy.deepcopy(operation)
+                row_operation["op"] = "rowTranslation"
+                row_operation["row"] = row
+                row_operation["delta"] = 0
+                row_operation.pop("r", None)
+                row_operation.pop("amount", None)
+                row_operations[row] = row_operation
+            row_operations[row]["delta"] += delta
+            continue
+
         if operation_type in (
             "permute",
             "permutation",
@@ -403,10 +529,12 @@ def _simplify_permutations(payload):
 
         other_operations.append(operation)
 
-    if not original_at_current or len(other_operations) > 1:
+    if len(other_operations) > 1 or (
+        operations and not original_at_current and not row_operations
+    ):
         raise ValueError(
-            "Permutations can only be simplified with one setup operation, "
-            "local translations, and permutations."
+            "Compaction supports at most one setup operation plus "
+            "row/local translations, and permutations."
         )
 
     current_at_original = {
@@ -426,12 +554,17 @@ def _simplify_permutations(payload):
         if len(cycle) > 1 and current == original:
             combined_cycles.append(cycle)
 
+    combined_rows = [
+        operation
+        for operation in row_operations.values()
+        if operation["delta"] != 0
+    ]
     combined_locals = [
         operation
         for operation in local_operations.values()
         if operation["delta"] != 0
     ]
-    simplified["ops"] = other_operations + combined_locals
+    simplified["ops"] = other_operations + combined_rows + combined_locals
     if combined_cycles:
         simplified["ops"].append({"op": "permute", "cycles": combined_cycles})
     return simplified
@@ -487,16 +620,21 @@ class MHNCalculator:
         )
 
     @staticmethod
-    def simplify_permutations(payload):
+    def compact_payload(payload):
         """Compact local translations and permutations in a payload.
 
-        :param payload: Payload containing one setup operation and supported
+        :param payload: Payload containing at most one setup operation and supported
             transformation operations.
         :type payload: dict
         :return: An equivalent compact payload.
         :raises ValueError: If unsupported operations are present.
         """
-        return _simplify_permutations(payload)
+        return _compact_payload(payload)
+
+    @staticmethod
+    def help():
+        """Return a copy of the complete API and operation documentation."""
+        return copy.deepcopy(HELP_DOCUMENTATION)
 
     @staticmethod
     def apply_operation(matrix, operation):
@@ -521,7 +659,7 @@ class MHNCalculator:
             return apply_row_translation(matrix, operation)
         if op in ("permute", "permutation", "permuteCycle", "permutationCycle"):
             return apply_permutation_cycle(matrix, operation)
-        if op == "simplifyPermutations":
+        if op == "compact":
             return matrix
         if op == "slowFast":
             return apply_slow_fast(operation, len(matrix[0]))[0]
@@ -555,32 +693,40 @@ class MHNCalculator:
         :rtype: dict
         """
         payload = self.parse_input(input_value)
+        if payload.get("op") == "help":
+            return self.help()
         rows, cols, mux_max, operations = self.canonicalize_payload(payload)
-        simplify_requested = bool(payload.get("simplifyPermutations", False))
+        if any(
+            isinstance(operation, dict)
+            and operation.get("op", operation.get("type", operation.get("kind"))) == "help"
+            for operation in operations
+        ):
+            return self.help()
+        compact_requested = bool(payload.get("compact", False))
         if any(
             isinstance(operation, dict)
             and operation.get("op", operation.get("type", operation.get("kind")))
-            == "simplifyPermutations"
+            == "compact"
             for operation in operations
         ):
-            simplify_requested = True
+            compact_requested = True
             operations = [
                 operation
                 for operation in operations
                 if not (
                     isinstance(operation, dict)
                     and operation.get("op", operation.get("type", operation.get("kind")))
-                    == "simplifyPermutations"
+                    == "compact"
                 )
             ]
         original_result = None
-        if simplify_requested:
+        if compact_requested:
             original_payload = copy.deepcopy(payload)
             original_payload["ops"] = operations
-            original_payload.pop("simplifyPermutations", None)
+            original_payload.pop("compact", None)
             original_result = self.calculate(original_payload)
-            payload = self.simplify_permutations({**payload, "ops": operations})
-            payload.pop("simplifyPermutations", None)
+            payload = self.compact_payload({**payload, "ops": operations})
+            payload.pop("compact", None)
             rows, cols, mux_max, operations = self.canonicalize_payload(payload)
         matrix = build_matrix(rows, cols, mux_max)
         for operation in operations:
@@ -595,7 +741,7 @@ class MHNCalculator:
             )
         ):
             raise ValueError(
-                "Permutation simplification failed equivalence verification; "
+                "Compaction failed equivalence verification; "
                 "the original and compact matrices differ."
             )
         response = {
@@ -617,83 +763,67 @@ class MHNCalculator:
             },
         }
         response["rowNames"] = self.row_names_for_operations(operations, rows)
-        if simplify_requested:
-            response["simplifiedPayload"] = payload
+        if compact_requested:
+            response["compactedPayload"] = payload
         return response
 
 
-class RequestHandler(BaseHTTPRequestHandler):
-    calculator = MHNCalculator()
+calculator = MHNCalculator()
 
-    def send_json(self, status, payload):
-        body = json.dumps(payload, indent=2).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
 
-    def do_GET(self):
-        parsed = urlparse(self.path)
-        if parsed.path == "/api":
-            query = parse_qs(parsed.query)
-            raw = next((query[key][0] for key in ("data", "json", "payload") if key in query), "")
-            try:
-                self.send_json(200, self.calculator.calculate(raw))
-            except (TypeError, ValueError, ZeroDivisionError) as error:
-                self.send_json(400, {"error": str(error)})
-            return
-        if parsed.path == "/hello":
-            self.send_json(200, {"ok": True, "message": "MHN calculator is running."})
-            return
-        self.serve_static(parsed.path)
+@app.route("/api", methods=["GET", "POST"])
+def api():
+    """Calculate an MHN payload from a query string or request body."""
+    try:
+        if request.method == "GET":
+            raw = next(
+                (
+                    request.args[key]
+                    for key in ("data", "json", "payload")
+                    if key in request.args
+                ),
+                "",
+            )
+        else:
+            raw = request.get_data(as_text=True)
+        return jsonify(calculator.calculate(raw))
+    except (TypeError, ValueError, ZeroDivisionError) as error:
+        return jsonify({"error": str(error)}), 400
 
-    def do_POST(self):
-        parsed = urlparse(self.path)
-        if parsed.path == "/api":
-            length = int(self.headers.get("Content-Length", "0"))
-            body = self.rfile.read(length).decode("utf-8")
-            try:
-                self.send_json(200, self.calculator.calculate(body))
-            except (TypeError, ValueError, ZeroDivisionError) as error:
-                self.send_json(400, {"error": str(error)})
-            return
-        self.serve_static(parsed.path)
 
-    def serve_static(self, request_path):
-        relative = request_path.lstrip("/") or "index.html"
-        file_path = (ROOT / relative).resolve()
-        if ROOT not in file_path.parents and file_path != ROOT:
-            self.send_error(403, "Forbidden")
-            return
-        if not file_path.is_file():
-            self.send_error(404, "Not found")
-            return
-        content_types = {
-            ".html": "text/html; charset=utf-8",
-            ".js": "application/javascript; charset=utf-8",
-            ".css": "text/css; charset=utf-8",
-        }
-        body = file_path.read_bytes()
-        self.send_response(200)
-        self.send_header("Content-Type", content_types.get(file_path.suffix.lower(), "text/plain; charset=utf-8"))
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+@app.get("/hello")
+def hello():
+    """Return a simple service health response."""
+    return jsonify({"ok": True, "message": "MHN calculator is running."})
 
-    def log_message(self, format_string, *args):
-        print(f"{self.address_string()} - {format_string % args}")
+
+@app.get("/api/library/<kind>")
+def library(kind):
+    """List selectable pattern or template files."""
+    directories = {
+        "patterns": ROOT / "patterns",
+        "templates": ROOT / "patterns" / "templates",
+    }
+    directory = directories.get(kind)
+    if directory is None:
+        return jsonify({"error": "Unknown library: " + kind}), 404
+    files = sorted(
+        file.name
+        for file in directory.glob("*.mhn")
+        if file.is_file()
+    )
+    return jsonify({"kind": kind, "files": files})
+
+
+@app.route("/", defaults={"request_path": "index.html"})
+@app.route("/<path:request_path>")
+def static_file(request_path):
+    """Serve the browser client and MHN data files from the project root."""
+    return send_from_directory(ROOT, request_path)
 
 
 def main():
-    server = ThreadingHTTPServer(("0.0.0.0", PORT), RequestHandler)
-    print(f"MHN calculator running at http://localhost:{PORT}/")
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()
+    app.run(host="0.0.0.0", port=PORT)
 
 
 if __name__ == "__main__":

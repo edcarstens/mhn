@@ -35,7 +35,7 @@ payload = {
         {"op": "permute", "cycles": [[0, 25, 0], [0, 20, 0]]},
         {"op": "permute", "cycles": [[2, 15, 0], [0, 15, 0]]},
         {"op": "permute", "cycles": [[0, 15, 0], [0, 10, 0]]},
-        {"op": "simplifyPermutations"},
+        {"op": "compact"},
     ],
 }
 
@@ -53,9 +53,9 @@ def main():
     except (HTTPError, URLError) as error:
         raise SystemExit(f"MHN calculator request failed: {error}") from error
 
-    compact_payload = result.get("simplifiedPayload")
+    compact_payload = result.get("compactedPayload")
     if not isinstance(compact_payload, dict):
-        raise SystemExit("MHN calculator response did not contain simplifiedPayload")
+        raise SystemExit("MHN calculator response did not contain compactedPayload")
 
     OUTPUT_PATH.write_text(
         json.dumps(compact_payload, indent=2) + "\n",

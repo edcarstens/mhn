@@ -104,6 +104,12 @@
         padding: 0.25rem 0.4rem;
         font-size: 0.75rem;
       }
+      .row-controls button:disabled {
+        background: #d1d5db !important;
+        color: #6b7280;
+        cursor: not-allowed;
+        opacity: 1;
+      }
       .legend {
         margin-top: 0.75rem;
         color: #374151;
@@ -123,29 +129,11 @@
     </p>
 
     <div class="panel">
-      <textarea id="payload">{
-  "rows": 3,
-  "cols": 30,
-  "muxMax": 1,
-  "ops": [
-    {
-      "op": "slowFast",
-      "rows": [
-        { "name": "A", "count": 6, "syncBeat": 0, "objects": 3 },
-        { "name": "B", "count": 5, "syncBeat": 0, "objects": 3 },
-        { "name": "C", "count": 5, "syncBeat": 15, "objects": 3 }
-      ],
-      "objects": 9
-    },
-    {
-      "op": "permute",
-      "cycles": [[0, 0], [1, 0]]
-    }
-  ]
-}</textarea>
+      <textarea id="payload">{ "rows": 1, "cols": 3, "muxMax": 1 }</textarea>
       <button id="run">Calculate MHN</button>
-      <button id="loadSample" style="background:#0f766e; margin-left: 0.5rem;">Load sample</button>
-      <button id="loadTest" style="background:#7c3aed; margin-left: 0.5rem;">Load test.mhn</button>
+      <button id="help" style="background:#0891b2; margin-left: 0.5rem;">Help</button>
+      <button id="loadPattern" style="background:#0f766e; margin-left: 0.5rem;">Load Pattern</button>
+      <button id="loadTemplate" style="background:#7c3aed; margin-left: 0.5rem;">Load Template</button>
       <button id="undo" style="background:#4b5563; margin-left: 0.5rem;" disabled>Undo</button>
       <button id="redo" style="background:#4b5563; margin-left: 0.5rem;" disabled>Redo</button>
     </div>
@@ -156,8 +144,8 @@
       <div>
         <button id="translateMinus" style="background:#b91c1c;">− Period</button>
         <button id="translatePlus" style="background:#15803d; margin-left: 0.5rem;">+ Period</button>
-        <button id="swap" style="background:#7c3aed; margin-left: 0.5rem;">Swap</button>
-        <button id="simplifyPermutations" style="background:#0369a1; margin-left: 0.5rem;">Simplify permutations</button>
+        <button id="permute" style="background:#7c3aed; margin-left: 0.5rem;">Permute</button>
+        <button id="compact" style="background:#0369a1; margin-left: 0.5rem;">Compact</button>
         <button id="clearSelection" style="background:#6b7280; margin-left: 0.5rem;">Clear selection</button>
       </div>
       <div class="legend">0 = no throw; click cells to select throws. The translation buttons add or subtract one full period from each selected throw-height.</div>
@@ -168,16 +156,60 @@
       <pre id="result">{}</pre>
     </div>
 
+    <dialog id="helpDialog">
+      <h2>MHN Calculator documentation</h2>
+      <pre id="helpContent"></pre>
+      <form method="dialog"><button>Close</button></form>
+    </dialog>
+    <dialog id="libraryDialog">
+      <h2 id="libraryTitle"></h2>
+      <label for="libraryFiles">Choose a file:</label>
+      <select id="libraryFiles"></select>
+      <form method="dialog">
+        <button value="cancel">Cancel</button>
+        <button id="loadLibraryFile" value="load">Load</button>
+      </form>
+    </dialog>
+
     <script>
       const resultEl = document.getElementById('result');
       const payloadEl = document.getElementById('payload');
       const matrixViewEl = document.getElementById('matrixView');
+      const helpDialog = document.getElementById('helpDialog');
+      const helpContentEl = document.getElementById('helpContent');
+      const libraryDialog = document.getElementById('libraryDialog');
+      const libraryTitle = document.getElementById('libraryTitle');
+      const libraryFiles = document.getElementById('libraryFiles');
       const selectedCells = new Set();
       let currentMatrix = [];
       let translationEnabled = [];
       let rowNames = [];
       const undoStack = [];
       const redoStack = [];
+
+      function formatHelp(documentation) {
+        const lines = [
+          'MHN Calculator - GUI help',
+          '',
+          'Getting started',
+          ...documentation.gui.getting_started.map((item) => `  - ${item}`),
+          '',
+          'Matrix controls',
+          ...documentation.gui.matrix.map((item) => `  - ${item}`),
+          '',
+          'Workflow',
+          ...documentation.gui.workflow.map((item) => `  - ${item}`),
+          '',
+          'Notation',
+          ...documentation.gui.notation.map((item) => `  - ${item}`),
+          '',
+          'API',
+          '  - GET /api?data=<URL-encoded JSON> calculates a payload.',
+          '  - POST /api with a JSON payload calculates a payload.',
+          '  - Use {"op":"help"} with GET or POST to retrieve the full API documentation.',
+        ];
+        return lines.join('\n');
+      }
 
       function stateSnapshot() {
         return {
@@ -268,7 +300,7 @@
               const dest = entry[0] ?? 0;
               const value = entry[1] ?? 0;
               const destLabel = Number.isInteger(dest) ? labelForRow(dest) : String(dest);
-              const display = value === 0 ? '0' : `${destLabel}${value}`;
+              const display = value === 0 && Number(dest) === r ? '0' : `${destLabel}${value}`;
               const key = `${r}:${c}:${slot}`;
               const selectedClass = selectedCells.has(key) ? ' selected' : '';
               const cellClass = value === 0 ? 'empty' : 'nonzero';
@@ -296,29 +328,55 @@
         });
       }
 
-      const sample = {
-        rows: 3,
-        cols: 30,
-        muxMax: 1,
-        ops: [
-          {
-            op: 'slowFast',
-            rows: [
-              { name: 'A', count: 6, syncBeat: 0, objects: 3 },
-              { name: 'B', count: 5, syncBeat: 0, objects: 3 },
-              { name: 'C', count: 5, syncBeat: 15, objects: 3 }
-            ],
-            objects: 9
-          },
-          {
-            op: 'permute',
-            cycles: [[0, 0], [1, 0]]
-          }
-        ]
-      };
+      let selectedLibrary = '';
 
-      document.getElementById('loadSample').addEventListener('click', () => {
-        payloadEl.value = JSON.stringify(sample, null, 2);
+      async function chooseLibrary(kind, title) {
+        try {
+          const response = await fetch(`/api/library/${kind}`);
+          const json = await response.json();
+          if (!response.ok) {
+            throw new Error(json.error || `HTTP ${response.status}`);
+          }
+          libraryFiles.innerHTML = '';
+          for (const file of json.files) {
+            const option = document.createElement('option');
+            option.value = file;
+            option.textContent = file;
+            libraryFiles.appendChild(option);
+          }
+          if (!json.files.length) {
+            throw new Error('No MHN files are available.');
+          }
+          selectedLibrary = kind;
+          libraryTitle.textContent = title;
+          libraryDialog.showModal();
+        } catch (err) {
+          resultEl.textContent = `Could not list ${kind}: ${err.message}`;
+        }
+      }
+
+      document.getElementById('loadPattern').addEventListener('click', () => {
+        chooseLibrary('patterns', 'Load Pattern');
+      });
+
+      document.getElementById('loadTemplate').addEventListener('click', () => {
+        chooseLibrary('templates', 'Load Template');
+      });
+
+      document.getElementById('loadLibraryFile').addEventListener('click', async (event) => {
+        event.preventDefault();
+        const file = libraryFiles.value;
+        try {
+          const response = await fetch(`/patterns/${selectedLibrary === 'templates' ? 'templates/' : ''}${encodeURIComponent(file)}`);
+          if (!response.ok) {
+            throw new Error(`HTTP ${response.status}`);
+          }
+          payloadEl.value = JSON.stringify(await response.json(), null, 2);
+          libraryDialog.close();
+          document.getElementById('run').click();
+        } catch (err) {
+          resultEl.textContent = `Could not load ${file}: ${err.message}`;
+        }
       });
 
       async function translateSelected(delta) {
@@ -364,8 +422,8 @@
         }
       }
 
-      async function swapSelected() {
-        if (selectedCells.size !== 2) {
+      async function permuteSelected() {
+        if (selectedCells.size < 2) {
           return;
         }
 
@@ -441,7 +499,7 @@
         }
       }
 
-      async function simplifyPermutations() {
+      async function compact() {
         const before = stateSnapshot();
         let body;
         try {
@@ -451,7 +509,7 @@
           return;
         }
 
-        body.simplifyPermutations = true;
+        body.compact = true;
         try {
           const response = await fetch('/api', {
             method: 'POST',
@@ -463,12 +521,12 @@
             resultEl.textContent = JSON.stringify(json, null, 2);
             return;
           }
-          const simplified = json.simplifiedPayload || body;
-          delete simplified.simplifyPermutations;
-          payloadEl.value = JSON.stringify(simplified, null, 2);
+          const compacted = json.compactedPayload || body;
+          delete compacted.compact;
+          payloadEl.value = JSON.stringify(compacted, null, 2);
           resultEl.textContent = JSON.stringify(json, null, 2);
           commitHistory(before);
-          initializeTranslationState(json.rows || simplified.rows || 1, simplified.ops || []);
+          initializeTranslationState(json.rows || compacted.rows || 1, compacted.ops || []);
           rowNames = json.rowNames || rowNames;
           renderMatrix(json.matrix || []);
         } catch (err) {
@@ -478,11 +536,30 @@
 
       document.getElementById('translateMinus').addEventListener('click', () => translateSelected(-1));
       document.getElementById('translatePlus').addEventListener('click', () => translateSelected(1));
-      document.getElementById('swap').addEventListener('click', swapSelected);
-      document.getElementById('simplifyPermutations').addEventListener('click', simplifyPermutations);
+      document.getElementById('permute').addEventListener('click', permuteSelected);
+      document.getElementById('compact').addEventListener('click', compact);
       document.getElementById('clearSelection').addEventListener('click', () => {
         selectedCells.clear();
         renderMatrix(currentMatrix);
+      });
+
+      document.getElementById('help').addEventListener('click', async () => {
+        try {
+          const response = await fetch('/api', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ op: 'help' })
+          });
+          const json = await response.json();
+          if (!response.ok) {
+            resultEl.textContent = JSON.stringify(json, null, 2);
+            return;
+          }
+          helpContentEl.textContent = formatHelp(json);
+          helpDialog.showModal();
+        } catch (err) {
+          resultEl.textContent = 'Request failed: ' + err.message;
+        }
       });
 
       document.getElementById('undo').addEventListener('click', () => {
@@ -529,19 +606,6 @@
           renderMatrix(json.matrix || []);
         } catch (err) {
           resultEl.textContent = 'Request failed: ' + err.message;
-        }
-      });
-
-      document.getElementById('loadTest').addEventListener('click', async () => {
-        try {
-          const response = await fetch('/test.mhn');
-          if (!response.ok) {
-            throw new Error(`HTTP ${response.status}`);
-          }
-          payloadEl.value = JSON.stringify(await response.json(), null, 2);
-          document.getElementById('run').click();
-        } catch (err) {
-          resultEl.textContent = 'Could not load test.mhn: ' + err.message;
         }
       });
 

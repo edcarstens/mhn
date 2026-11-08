@@ -1,8 +1,7 @@
 # MHN Calculator (Python)
 
-This is the Python 3 port of the MHN calculator. It uses a standard-library
-HTTP server and keeps the browser client/API contract of the original Node.js
-application.
+This is the Python 3 port of the MHN calculator. It uses Flask and keeps the
+browser client/API contract of the original Node.js application.
 
 ## Run
 
@@ -13,10 +12,33 @@ python server.py
 
 Open <http://localhost:3000/>.
 
+Install the web dependency first if needed:
+
+```powershell
+python -m pip install -r requirements.txt
+```
+
+The requirements pin Flask and Werkzeug below 3.1 because some hosted
+Python environments include Dash, which requires Werkzeug below 3.1.
+
+For PythonAnywhere, configure the WSGI file with:
+
+```python
+from server import app as application
+```
+
+Do not call `app.run()` from the WSGI file; PythonAnywhere supplies the web
+server and public port.
+
 The API accepts `GET /api?data=...` and `POST /api` JSON requests. Payloads use
 top-level `rows`, `cols`, `muxMax`, and `ops` fields. Supported operations are
 `cyclic`/`phaseShift`, `global`, `local`, `rowTranslation`, `permute`, and
-`slowFast`.
+`slowFast`. A `POST /api` request with `{"op": "help"}` (or an `ops` entry
+with `{"op": "help"}`) returns the complete API documentation as a dictionary.
+GET also supports help through a URL-encoded `data` payload. The browser's
+Help button displays human-readable GUI instructions and API usage.
+The Load Pattern and Load Template buttons list `.mhn` files from `patterns`
+and `patterns/templates`, respectively.
 
 The calculation engine is exposed as `server.MHNCalculator` for Python
 callers:
@@ -30,29 +52,46 @@ result = MHNCalculator().calculate(payload)
 Its public methods use Sphinx-style docstrings. The HTTP handler owns one
 calculator instance and calls `calculate` directly.
 
+Each matrix entry has the form `[destination row, relative throw-height]`.
+The destination row identifies the row where the throw lands. The relative
+throw-height is the number of beats from the entry's source column to its
+landing column. The displayed shorthand `0` means no throw and expands to
+`[row, 0]`, using the source row. For example, `0` in row 0 is `[0, 0]`.
+A zero-height entry targeting another row, such as `[1, 0]` in row 0, is a
+cross-row entry landing at the same beat. Such entries are not physically
+possible throws, but may occur in an intermediate MHN before later operations
+produce the final physically possible MHN. Negative relative throw-heights are
+also valid intermediate values, often produced by permutations. They are
+algebraic backward-time or antiball notation, not a ball physically traveling
+backward in time. For example, `[1, -1]` can represent a forward-time ball
+and a backward-time antiball whose effects cancel.
+
 For `slowFast`, `cols` may be any positive multiple of the LCM of the row
-counts. Throws are placed at `syncBeat`, then every `count` columns, and their
-heights are `count * objects` for that row. Row `name` values are returned as
-`rowNames` and used by the matrix view. A row may optionally specify
-`destination` (defaulting to that row's index).
+counts. Each row's `count` is the number of throws per period, so throws are
+spaced by `cols / count` columns. They are placed at `syncBeat`, then at that
+interval, and their heights are `(cols / count) * objects` for that row. Row
+`name` values are returned as `rowNames` and used by the matrix view. A row may
+optionally specify `destination` (defaulting to that row's index).
 
 In the matrix view, click entries to select them. `+ Period` and `- Period`
-apply a period-based local translation to every selected entry. `Swap` applies
-a permutation only when exactly two entries are selected. Swapping preserves
+apply an integer number of periods as a local translation to every selected
+entry. `Permute` applies a cycle permutation to two or more entries in their
+selection order. Permuting preserves
 absolute landing beats: each selected throw's source beat plus height is
 recomputed as a relative height at its new source beat.
 
-`Simplify permutations` tracks each tuple's coordinate through the permutation
+`Compact` combines row translations for the same row by summing their
+`delta` values. It also tracks each tuple's coordinate through the permutation
 sequence, remaps local translations to the tuple's original coordinate, and
 replaces the sequence with one equivalent `permute` operation. It only rewrites
-payloads containing one setup operation plus local translations and
-permutations; payloads with other intervening operations return an error.
+payloads containing at most one setup operation plus translations and permutations;
+payloads with other intervening operations return an error.
 
 API clients can request the same transformation without using the browser:
 
 ```json
 {
-  "simplifyPermutations": true,
+  "compact": true,
   "rows": 3,
   "cols": 30,
   "ops": [
@@ -62,19 +101,20 @@ API clients can request the same transformation without using the browser:
 }
 ```
 
-The response includes the compact request as `simplifiedPayload`. A terminal
-`{ "op": "simplifyPermutations" }` entry in `ops` is also accepted.
+The response includes the compact request as `compactedPayload`. A terminal
+`{ "op": "compact" }` entry in `ops` is also accepted.
 The server evaluates both the original and compact operation sequences and
 returns an error if their matrices or periods differ.
-After permutation simplification, local translations targeting the same
-`(row, col, slot)` are combined by summing their deltas; zero-sum translations
-are removed.
+After compaction, row translations targeting the same row and local
+translations targeting the same `(row, col, slot)` are combined by summing
+their deltas; zero-sum translations are removed.
 
 The matrix view also provides `+1` and `-1` controls for legal
-`rowTranslation` operations. A row translation is rejected unless all
-nonzero throws in that row target the same row. Cross-row permutations disable
-the controls for the rows they involve. Undo and Redo restore the complete
-client state without posting a new operation.
+`rowTranslation` operations. Local and row translation deltas must be
+integers. A row translation is rejected unless all nonzero throws in that row
+target the same row. Cross-row permutations disable the controls for the rows
+they involve. Undo and Redo restore the complete client state without posting
+a new operation.
 
 To export the example 10-object slow-fast pattern through the API, run:
 

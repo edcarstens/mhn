@@ -48,6 +48,12 @@ class RowTranslationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "must be an integer"):
             server.apply_row_translation(matrix, {"row": 0, "delta": 0.5})
 
+    def test_local_translation_requires_integer_delta(self):
+        matrix = server.build_matrix(1, 1, 1)
+
+        with self.assertRaisesRegex(ValueError, "must be an integer"):
+            server.apply_local_translation(matrix, {"row": 0, "delta": 0.5})
+
 
 class PermutationTests(unittest.TestCase):
     def test_permutation_preserves_absolute_landing_time(self):
@@ -98,15 +104,63 @@ class PermutationTests(unittest.TestCase):
         }
 
         response = server.MHNCalculator().calculate(
-            {**payload, "simplifyPermutations": True}
+            {**payload, "compact": True}
         )
 
         self.assertEqual(
             response["matrix"], server.MHNCalculator().calculate(payload)["matrix"]
         )
-        self.assertIn("simplifiedPayload", response)
+        self.assertIn("compactedPayload", response)
         self.assertEqual(
-            response["simplifiedPayload"]["ops"][0]["op"], "slowFast"
+            response["compactedPayload"]["ops"][0]["op"], "slowFast"
+        )
+
+    def test_compaction_combines_row_translation_deltas(self):
+        payload = {
+            "rows": 1,
+            "cols": 3,
+            "muxMax": 1,
+            "ops": [
+                {
+                    "op": "slowFast",
+                    "rows": [{"count": 3, "objects": 1}],
+                    "objects": 1,
+                },
+                {"op": "rowTranslation", "row": 0, "delta": 1},
+                {"op": "rowTranslate", "row": 0, "delta": 2},
+            ],
+        }
+
+        response = server.MHNCalculator().calculate(
+            {**payload, "compact": True}
+        )
+
+        compact_operations = response["compactedPayload"]["ops"]
+        row_translations = [
+            operation
+            for operation in compact_operations
+            if operation.get("op") == "rowTranslation"
+        ]
+        self.assertEqual(len(row_translations), 1)
+        self.assertEqual(row_translations[0]["delta"], 3)
+
+    def test_compaction_allows_no_setup_operation(self):
+        response = server.MHNCalculator().calculate(
+            {
+                "rows": 1,
+                "cols": 3,
+                "muxMax": 1,
+                "ops": [
+                    {"op": "rowTranslation", "row": 0, "delta": 1},
+                    {"op": "rowTranslation", "row": 0, "delta": 1},
+                ],
+                "compact": True,
+            }
+        )
+
+        self.assertEqual(
+            response["compactedPayload"]["ops"],
+            [{"op": "rowTranslation", "row": 0, "delta": 2}],
         )
 
     def test_local_translation_from_empty_row_keeps_source_destination(self):
@@ -163,17 +217,51 @@ class SlowFastTests(unittest.TestCase):
         self.assertEqual(response["rowNames"], ["AL", "AR"])
         self.assertEqual(
             [entry[0][1] for entry in response["matrix"][0]],
-            [2, 0, 2, 0, 2, 0],
+            [3, 0, 0, 3, 0, 0],
         )
         self.assertEqual(
             [entry[0][1] for entry in response["matrix"][1]],
-            [0, 4, 0, 4, 0, 4],
+            [0, 6, 0, 0, 6, 0],
         )
         self.assertEqual(
             [entry[0][0] for entry in response["matrix"][1]],
             [1, 1, 1, 1, 1, 1],
         )
         self.assertEqual(response["matrix"][1][1][0][0], 1)
+
+    def test_slow_fast_counts_are_throws_per_period(self):
+        payload = {
+            "rows": 3,
+            "cols": 30,
+            "muxMax": 1,
+            "ops": [
+                {
+                    "op": "slowFast",
+                    "rows": [
+                        {"name": "A", "count": 6, "syncBeat": 0, "objects": 3},
+                        {"name": "B", "count": 5, "syncBeat": 0, "objects": 3},
+                        {"name": "C", "count": 5, "syncBeat": 15, "objects": 3},
+                    ],
+                    "objects": 9,
+                }
+            ],
+        }
+
+        matrix = server.MHNCalculator().calculate(payload)["matrix"]
+
+        self.assertEqual(
+            [entry[0][1] for entry in matrix[0]],
+            [15, 0, 0, 0, 0, 15, 0, 0, 0, 0, 15, 0, 0, 0, 0, 15, 0, 0, 0, 0, 15, 0, 0, 0, 0, 15, 0, 0, 0, 0],
+        )
+        self.assertEqual(
+            [entry[0][1] for entry in matrix[1]],
+            [18, 0, 0, 0, 0, 0, 18, 0, 0, 0, 0, 0, 18, 0, 0, 0, 0, 0, 18, 0, 0, 0, 0, 0, 18, 0, 0, 0, 0, 0],
+        )
+        self.assertEqual(
+            [beat for beat, cell in enumerate(matrix[2]) if cell[0][1] != 0],
+            [3, 9, 15, 21, 27],
+        )
+        self.assertTrue(all(matrix[2][beat][0] == [2, 18] for beat in [3, 9, 15, 21, 27]))
 
     def test_requested_columns_must_be_multiple_of_lcm(self):
         payload = {
@@ -206,6 +294,48 @@ class MHNCalculatorTests(unittest.TestCase):
         calculator = server.MHNCalculator()
 
         self.assertEqual(calculator.calculate(payload), server.MHNCalculator().calculate(payload))
+
+    def test_flask_api_and_static_routes(self):
+        client = server.app.test_client()
+
+        health = client.get("/hello")
+        page = client.get("/")
+        mhn_file = client.get("/test.mhn")
+        result = client.post(
+            "/api",
+            json={"rows": 1, "cols": 2, "muxMax": 1, "ops": []},
+        )
+
+        self.assertEqual(health.status_code, 200)
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(mhn_file.status_code, 200)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.get_json()["period"], 2)
+
+    def test_pattern_and_template_library_routes(self):
+        client = server.app.test_client()
+
+        patterns = client.get("/api/library/patterns")
+        templates = client.get("/api/library/templates")
+        unknown = client.get("/api/library/unknown")
+
+        self.assertEqual(patterns.status_code, 200)
+        self.assertIn("ABC_2ct_3ct_feed.mhn", patterns.get_json()["files"])
+        self.assertEqual(templates.status_code, 200)
+        self.assertEqual(templates.get_json()["files"], ["ABC6.mhn"])
+        self.assertEqual(unknown.status_code, 404)
+
+    def test_help_post_operation_returns_documentation_dict(self):
+        client = server.app.test_client()
+
+        direct = client.post("/api", json={"op": "help"})
+        nested = client.post("/api", json={"ops": [{"op": "help"}]})
+
+        self.assertEqual(direct.status_code, 200)
+        self.assertEqual(nested.status_code, 200)
+        self.assertEqual(direct.get_json(), nested.get_json())
+        self.assertEqual(direct.get_json()["service"], "MHN Calculator")
+        self.assertIn("slowFast", direct.get_json()["operations"])
 
 
 if __name__ == "__main__":
