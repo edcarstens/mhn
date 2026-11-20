@@ -1,0 +1,178 @@
+{
+  "cols": 6,
+  "muxMax": 1,
+  "ops": [
+    {
+      "objects": 9,
+      "op": "slowFast",
+      "rows": [
+        {
+          "count": 3,
+          "name": "AL",
+          "objects": 1,
+          "syncBeat": 1
+        },
+        {
+          "count": 3,
+          "name": "AR",
+          "objects": 2,
+          "syncBeat": 0
+        },
+        {
+          "count": 3,
+          "name": "BL",
+          "objects": 2,
+          "syncBeat": 0
+        },
+        {
+          "count": 3,
+          "name": "BR",
+          "objects": 1,
+          "syncBeat": 1
+        },
+        {
+          "count": 3,
+          "name": "CL",
+          "objects": 1,
+          "syncBeat": 1
+        },
+        {
+          "count": 3,
+          "name": "CR",
+          "objects": 2,
+          "syncBeat": 0
+        }
+      ]
+    },
+    {
+      "col": 1,
+      "delta": 1,
+      "op": "local",
+      "row": 3,
+      "slot": 0
+    },
+    {
+      "col": 1,
+      "delta": 1,
+      "op": "local",
+      "row": 0,
+      "slot": 0
+    },
+    {
+      "col": 1,
+      "delta": 1,
+      "op": "local",
+      "row": 1,
+      "slot": 0
+    },
+    {
+      "col": 2,
+      "delta": -1,
+      "op": "local",
+      "row": 1,
+      "slot": 0
+    },
+    {
+      "col": 4,
+      "delta": -1,
+      "op": "local",
+      "row": 1,
+      "slot": 0
+    },
+    {
+      "cycles": [
+        [
+          [
+            5,
+            0,
+            0
+          ],
+          [
+            0,
+            1,
+            0
+          ],
+          [
+            2,
+            4,
+            0
+          ],
+          [
+            1,
+            4,
+            0
+          ],
+          [
+            1,
+            1,
+            0
+          ],
+          [
+            5,
+            4,
+            0
+          ],
+          [
+            4,
+            5,
+            0
+          ],
+          [
+            0,
+            3,
+            0
+          ],
+          [
+            3,
+            1,
+            0
+          ],
+          [
+            0,
+            5,
+            0
+          ],
+          [
+            3,
+            3,
+            0
+          ],
+          [
+            2,
+            2,
+            0
+          ],
+          [
+            1,
+            2,
+            0
+          ],
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            4,
+            1,
+            0
+          ]
+        ],
+        [
+          [
+            4,
+            3,
+            0
+          ],
+          [
+            5,
+            2,
+            0
+          ]
+        ]
+      ],
+      "op": "permute"
+    }
+  ],
+  "rows": 6
+}
