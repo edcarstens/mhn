@@ -109,12 +109,15 @@ After compaction, row translations targeting the same row and local
 translations targeting the same `(row, col, slot)` are combined by summing
 their deltas; zero-sum translations are removed.
 
-The matrix view also provides `+1` and `-1` controls for legal
-`rowTranslation` operations. Local and row translation deltas must be
+The matrix view provides `+1` and `-1` controls for legal `rowTranslation`
+operations. When exactly one tuple is selected, the controls in its row instead
+show `+N` and `-N`, where `N` is the matrix period in columns; they apply a
+local translation to that tuple. Local and row translation deltas must be
 integers. A row translation is rejected unless all nonzero throws in that row
-target the same row. Cross-row permutations disable the controls for the rows
-they involve. Undo and Redo restore the complete client state without posting
-a new operation.
+target the same row. Cross-row permutations disable row-translation controls
+for the rows they involve, but do not prevent local translation of a selected
+tuple. Undo and Redo restore the complete client state without posting a new
+operation.
 
 To export the example 10-object slow-fast pattern through the API, run:
 

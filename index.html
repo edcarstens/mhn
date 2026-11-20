@@ -148,7 +148,7 @@
         <button id="compact" style="background:#0369a1; margin-left: 0.5rem;">Compact</button>
         <button id="clearSelection" style="background:#6b7280; margin-left: 0.5rem;">Clear selection</button>
       </div>
-      <div class="legend">0 = no throw; click cells to select throws. The translation buttons add or subtract one full period from each selected throw-height.</div>
+      <div class="legend">0 = no throw; click cells to select throws. Select one tuple to use its row controls for a local translation by one period; otherwise use the controls for row translation.</div>
     </div>
 
     <div class="panel">
@@ -292,7 +292,14 @@
         const body = matrix.map((row, r) => {
           const enabled = translationEnabled[r] !== false;
           const disabled = enabled ? '' : ' disabled';
-          const cells = [`<div class="mhn-cell"><strong>${labelForRow(r)}</strong></div><div class="mhn-cell row-controls"><button class="row-minus" data-row="${r}"${disabled}>-1</button><button class="row-plus" data-row="${r}"${disabled}>+1</button></div>`];
+          const selection = selectedCells.size === 1
+            ? [...selectedCells][0].split(':').map(Number)
+            : null;
+          const selectedInRow = selection && selection[0] === r;
+          const controls = selectedInRow
+            ? `<button class="local-minus" data-row="${r}" title="Subtract one period from the selected throw">-${cols}</button><button class="local-plus" data-row="${r}" title="Add one period to the selected throw">+${cols}</button>`
+            : `<button class="row-minus" data-row="${r}"${disabled}>-1</button><button class="row-plus" data-row="${r}"${disabled}>+1</button>`;
+          const cells = [`<div class="mhn-cell"><strong>${labelForRow(r)}</strong></div><div class="mhn-cell row-controls">${controls}</div>`];
           for (let c = 0; c < row.length; c++) {
             const slotValues = row[c] || [[0, 0]];
             const entries = Array.isArray(slotValues[0]) ? slotValues : [[r, slotValues[0] ?? 0]];
@@ -323,8 +330,15 @@
             renderMatrix(currentMatrix);
           });
         });
-        matrixViewEl.querySelectorAll('.row-minus, .row-plus').forEach((button) => {
-          button.addEventListener('click', () => applyRowTranslation(Number(button.dataset.row), button.classList.contains('row-plus') ? 1 : -1));
+        matrixViewEl.querySelectorAll('.row-minus, .row-plus, .local-minus, .local-plus').forEach((button) => {
+          button.addEventListener('click', () => {
+            const delta = button.classList.contains('row-plus') || button.classList.contains('local-plus') ? 1 : -1;
+            if (button.classList.contains('local-minus') || button.classList.contains('local-plus')) {
+              translateSelected(delta);
+            } else {
+              applyRowTranslation(Number(button.dataset.row), delta);
+            }
+          });
         });
       }
 

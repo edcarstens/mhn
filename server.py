@@ -38,7 +38,8 @@ HELP_DOCUMENTATION = {
             "Click a matrix entry to select or deselect it.",
             "+ Period and - Period change the selected throw heights by one period; translation amounts must be integers.",
             "Permute cycles two or more selected entries in their selection order.",
-            "The row +1 and -1 buttons apply an integer row translation when that row is eligible.",
+            "When exactly one entry is selected, the controls in its row show +N and -N for the matrix period in columns and apply a local translation to that entry.",
+            "Otherwise, the row +1 and -1 buttons apply an integer row translation when that row is eligible.",
             "Clear selection removes all selected entries.",
         ],
         "workflow": [
