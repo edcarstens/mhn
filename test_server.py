@@ -1,67 +1,240 @@
 import unittest
 
+import calculator as calculator_module
+import mhn
 import server
 
 
+def build_matrix(rows, cols, mux_max):
+    return mhn.MHNCalculator(rows, cols, mux_max).matrix
+
+
+def _apply_matrix_operation(matrix, method_name, operation, locked_coordinates=None):
+    calculator = mhn.MHNCalculator(
+        len(matrix),
+        len(matrix[0]),
+        len(matrix[0][0]),
+    )
+    calculator.matrix = matrix
+    return getattr(calculator, method_name)(operation, locked_coordinates)
+
+
+def apply_row_translation(matrix, operation, locked_coordinates=None):
+    return _apply_matrix_operation(
+        matrix, "apply_row_translation", operation, locked_coordinates
+    )
+
+
+def apply_local_translation(matrix, operation, locked_coordinates=None):
+    return _apply_matrix_operation(
+        matrix, "apply_local_translation", operation, locked_coordinates
+    )
+
+
+def apply_permutation_cycle(matrix, operation, locked_coordinates=None):
+    return _apply_matrix_operation(
+        matrix, "apply_permutation_cycle", operation, locked_coordinates
+    )
+
+
+class DirectOperationTests(unittest.TestCase):
+    def test_cyclic_operation_updates_instance_matrix(self):
+        calculator = mhn.MHNCalculator(rows=1, cols=3, muxMax=1)
+        calculator.matrix[0] = [[[0, 1]], [[0, 2]], [[0, 3]]]
+        original = calculator.matrix
+
+        matrix = calculator.apply_cyclic({"row": 0, "shift": 1})
+
+        self.assertIs(matrix, calculator.matrix)
+        self.assertEqual(
+            [cell[0] for cell in calculator.matrix[0]],
+            [[0, 3], [0, 1], [0, 2]],
+        )
+        self.assertEqual(
+            [cell[0] for cell in original[0]],
+            [[0, 1], [0, 2], [0, 3]],
+        )
+
+    def test_global_translation_updates_instance_matrix(self):
+        calculator = mhn.MHNCalculator(rows=1, cols=2, muxMax=1)
+        calculator.matrix[0][0][0] = [0, 2]
+        calculator.matrix[0][1][0] = [0, 3]
+        original = calculator.matrix
+
+        matrix = calculator.apply_global_translation(4)
+
+        self.assertIs(matrix, calculator.matrix)
+        self.assertEqual(
+            [cell[0] for cell in calculator.matrix[0]],
+            [[0, 6], [0, 7]],
+        )
+        self.assertEqual([cell[0] for cell in original[0]], [[0, 2], [0, 3]])
+
+
 class RowTranslationTests(unittest.TestCase):
+    def test_mhn_object_owns_row_translation_operation(self):
+        matrix = build_matrix(1, 3, 1)
+        matrix[0][0][0] = [0, 3]
+        matrix[0][1][0] = [0, 2]
+        matrix[0][2][0] = [0, 4]
+        mhn_object = mhn.MHN(matrix=matrix)
+
+        result = mhn_object.apply_row_translation(
+            {"row": 0, "delta": 1}
+        )
+
+        self.assertIs(result, mhn_object.matrix)
+        self.assertEqual(
+            [cell[0] for cell in mhn_object.matrix[0]],
+            [[0, 3], [0, 5], [0, 4]],
+        )
+
+    def test_instance_operation_updates_its_matrix(self):
+        calculator = mhn.MHNCalculator(rows=1, cols=3, muxMax=1)
+        calculator.matrix[0][0][0] = [0, 3]
+        calculator.matrix[0][1][0] = [0, 2]
+        calculator.matrix[0][2][0] = [0, 4]
+
+        matrix = calculator.apply_row_translation(
+            {"row": 0, "delta": 1}
+        )
+
+        self.assertIs(matrix, calculator.matrix)
+        self.assertEqual(
+            [entry[0] for entry in calculator.matrix[0]],
+            [[0, 3], [0, 5], [0, 4]],
+        )
+
     def test_matrix_placeholders_target_their_source_row(self):
-        matrix = server.build_matrix(2, 1, 1)
+        matrix = build_matrix(2, 1, 1)
 
         self.assertEqual(matrix[0][0][0], [0, 0])
         self.assertEqual(matrix[1][0][0], [1, 0])
 
     def test_positive_translation_updates_zero_entries_and_keeps_row_destination(self):
-        matrix = server.build_matrix(3, 2, 2)
+        matrix = build_matrix(3, 2, 2)
         matrix[2][0][0] = [2, 4]
         matrix[2][1][1] = [2, 0]
 
-        translated = server.apply_row_translation(
+        translated = apply_row_translation(
             matrix, {"row": 2, "delta": 1}
         )
 
-        self.assertEqual(translated[2][0][0], [2, 5])
+        self.assertEqual(translated[2][0][0], [2, 1])
         self.assertEqual(translated[2][0][1], [2, 1])
-        self.assertEqual(translated[2][1][0], [2, 1])
+        self.assertEqual(translated[2][1][0], [2, 5])
         self.assertEqual(translated[2][1][1], [2, 1])
         self.assertEqual(matrix[2][0][0], [2, 4])
 
-    def test_translation_rewrites_destination_for_nonzero_entries(self):
-        matrix = server.build_matrix(2, 1, 1)
-        matrix[0][0][0] = [0, 6]
-
-        translated = server.apply_row_translation(
-            matrix, {"row": 0, "delta": -1}
-        )
-
-        self.assertEqual(translated[0][0][0], [0, 5])
-
-    def test_translation_rejects_non_self_contained_row(self):
-        matrix = server.build_matrix(2, 1, 1)
+    def test_translation_preserves_cross_row_destinations(self):
+        matrix = build_matrix(2, 2, 1)
         matrix[0][0][0] = [1, 6]
 
-        with self.assertRaisesRegex(ValueError, "not self-contained"):
-            server.apply_row_translation(matrix, {"row": 0, "delta": 1})
+        translated = apply_row_translation(
+            matrix, {"row": 0, "delta": 1}
+        )
+
+        self.assertEqual(translated[0][1][0], [1, 7])
+
+    def test_negative_translation_is_inverse_on_a_fully_unlocked_row(self):
+        matrix = build_matrix(1, 3, 1)
+        matrix[0][0][0] = [0, 3]
+        matrix[0][1][0] = [0, 2]
+        matrix[0][2][0] = [0, 4]
+
+        translated = apply_row_translation(matrix, {"row": 0, "delta": 1})
+        restored = apply_row_translation(
+            translated, {"row": 0, "delta": -1}
+        )
+
+        self.assertEqual([entry[0] for entry in translated[0]], [[0, 3], [0, 5], [0, 4]])
+        self.assertEqual(restored, matrix)
+
+    def test_large_delta_matches_repeated_single_steps_with_locked_columns(self):
+        matrix = build_matrix(1, 4, 1)
+        matrix[0][0][0] = [0, 7]
+        matrix[0][2][0] = [0, 5]
+        locks = {(0, 1, 0), (0, 3, 0)}
+
+        repeated = matrix
+        for _ in range(5):
+            repeated = apply_row_translation(
+                repeated, {"row": 0, "delta": 1}, locks
+            )
+        combined = apply_row_translation(
+            matrix, {"row": 0, "delta": 5}, locks
+        )
+
+        self.assertEqual(combined, repeated)
 
     def test_translation_requires_integer_delta(self):
-        matrix = server.build_matrix(1, 1, 1)
+        matrix = build_matrix(1, 1, 1)
 
         with self.assertRaisesRegex(ValueError, "must be an integer"):
-            server.apply_row_translation(matrix, {"row": 0, "delta": 0.5})
+            apply_row_translation(matrix, {"row": 0, "delta": 0.5})
 
     def test_local_translation_requires_integer_delta(self):
-        matrix = server.build_matrix(1, 1, 1)
+        matrix = build_matrix(1, 1, 1)
 
         with self.assertRaisesRegex(ValueError, "must be an integer"):
-            server.apply_local_translation(matrix, {"row": 0, "delta": 0.5})
+            apply_local_translation(matrix, {"row": 0, "delta": 0.5})
 
 
 class PermutationTests(unittest.TestCase):
+    def test_mhn_object_owns_permutation_operation(self):
+        matrix = build_matrix(1, 3, 1)
+        matrix[0][0][0] = [0, 2]
+        matrix[0][1][0] = [0, 3]
+        matrix[0][2][0] = [0, 4]
+        mhn_object = mhn.MHN(matrix=matrix)
+
+        result = mhn_object.apply_permutation_cycle(
+            {"cycles": [[0, 0], [0, 1], [0, 2]]}
+        )
+
+        self.assertIs(result, mhn_object.matrix)
+        self.assertEqual(
+            [cell[0] for cell in mhn_object.matrix[0]],
+            [[0, 6], [0, 1], [0, 2]],
+        )
+
+    def test_permutation_indices_must_be_non_negative_integers(self):
+        for invalid_index in (0.0, -1, True):
+            with self.subTest(invalid_index=invalid_index):
+                calculator = mhn.MHN(rows=1, cols=2, muxMax=1)
+                with self.assertRaisesRegex(ValueError, "non-negative integer"):
+                    calculator.apply_permutation_cycle(
+                        {
+                            "cycles": [
+                                [invalid_index, 0],
+                                [0, 1],
+                            ]
+                        }
+                    )
+
+                with self.assertRaisesRegex(ValueError, "non-negative integer"):
+                    mhn.MHNCalculator.compact_payload(
+                        {
+                            "rows": 1,
+                            "cols": 2,
+                            "ops": [
+                                {
+                                    "op": "permute",
+                                    "cycles": [
+                                        [invalid_index, 0],
+                                        [0, 1],
+                                    ],
+                                }
+                            ],
+                        }
+                    )
+
     def test_permutation_preserves_absolute_landing_time(self):
-        matrix = server.build_matrix(2, 4, 1)
+        matrix = build_matrix(2, 4, 1)
         matrix[0][1][0] = [0, 5]
         matrix[1][3][0] = [1, 2]
 
-        permuted = server.apply_permutation_cycle(
+        permuted = apply_permutation_cycle(
             matrix,
             {"cycles": [[0, 1], [1, 3]]},
         )
@@ -70,12 +243,12 @@ class PermutationTests(unittest.TestCase):
         self.assertEqual(permuted[1][3][0], [0, 3])
 
     def test_three_entry_cycle_moves_values_in_cycle_order(self):
-        matrix = server.build_matrix(1, 3, 1)
+        matrix = build_matrix(1, 3, 1)
         matrix[0][0][0] = [0, 2]
         matrix[0][1][0] = [0, 3]
         matrix[0][2][0] = [0, 4]
 
-        permuted = server.apply_permutation_cycle(
+        permuted = apply_permutation_cycle(
             matrix,
             {"cycles": [[0, 0], [0, 1], [0, 2]]},
         )
@@ -98,24 +271,24 @@ class PermutationTests(unittest.TestCase):
                     ],
                     "objects": 2,
                 },
-                {"op": "permute", "cycles": [[0, 0], [1, 1]]},
-                {"op": "local", "row": 1, "col": 1, "delta": 1},
+                {"op": "permute", "cycles": [[0, 0], [1, 2]]},
+                {"op": "local", "row": 1, "col": 2, "delta": 1},
             ],
         }
 
-        response = server.MHNCalculator().calculate(
+        response = mhn.MHNCalculator().calculate(
             {**payload, "compact": True}
         )
 
         self.assertEqual(
-            response["matrix"], server.MHNCalculator().calculate(payload)["matrix"]
+            response["matrix"], mhn.MHNCalculator().calculate(payload)["matrix"]
         )
         self.assertIn("compactedPayload", response)
         self.assertEqual(
             response["compactedPayload"]["ops"][0]["op"], "slowFast"
         )
 
-    def test_compaction_combines_row_translation_deltas(self):
+    def test_compaction_expands_and_combines_row_translation_sequence(self):
         payload = {
             "rows": 1,
             "cols": 3,
@@ -131,40 +304,83 @@ class PermutationTests(unittest.TestCase):
             ],
         }
 
-        response = server.MHNCalculator().calculate(
+        response = mhn.MHNCalculator().calculate(
             {**payload, "compact": True}
         )
 
-        compact_operations = response["compactedPayload"]["ops"]
-        row_translations = [
-            operation
-            for operation in compact_operations
-            if operation.get("op") == "rowTranslation"
-        ]
-        self.assertEqual(len(row_translations), 1)
-        self.assertEqual(row_translations[0]["delta"], 3)
-
-    def test_compaction_allows_no_setup_operation(self):
-        response = server.MHNCalculator().calculate(
-            {
-                "rows": 1,
-                "cols": 3,
-                "muxMax": 1,
-                "ops": [
-                    {"op": "rowTranslation", "row": 0, "delta": 1},
-                    {"op": "rowTranslation", "row": 0, "delta": 1},
-                ],
-                "compact": True,
-            }
+        expected = mhn.MHNCalculator().calculate(payload)
+        self.assertEqual(response["matrix"], expected["matrix"])
+        self.assertFalse(
+            any(
+                operation.get("op") in ("rowTranslation", "rowTranslate")
+                for operation in response["compactedPayload"]["ops"]
+            )
         )
 
-        self.assertEqual(
-            response["compactedPayload"]["ops"],
-            [{"op": "rowTranslation", "row": 0, "delta": 2}],
+    def test_compaction_expands_row_translations_without_setup(self):
+        payload = {
+            "rows": 1,
+            "cols": 3,
+            "muxMax": 1,
+            "ops": [
+                {"op": "rowTranslation", "row": 0, "delta": 1},
+                {"op": "rowTranslation", "row": 0, "delta": 1},
+            ],
+        }
+        response = mhn.MHNCalculator().calculate(
+            {**payload, "compact": True}
+        )
+
+        expected = mhn.MHNCalculator().calculate(payload)
+        self.assertEqual(response["matrix"], expected["matrix"])
+        self.assertFalse(
+            any(
+                operation.get("op") in ("rowTranslation", "rowTranslate")
+                for operation in response["compactedPayload"]["ops"]
+            )
+        )
+
+    def test_compaction_expands_row_translation_around_locked_tuples(self):
+        payload = {
+            "rows": 1,
+            "cols": 4,
+            "muxMax": 1,
+            "ops": [
+                {
+                    "op": "slowFast",
+                    "rows": [{"count": 2, "objects": 1}],
+                    "objects": 1,
+                    "lockNoThrows": True,
+                },
+                {"op": "rowTranslation", "row": 0, "delta": 1},
+                {"op": "rowTranslation", "row": 0, "delta": 1},
+            ],
+        }
+        response = mhn.MHNCalculator().calculate(
+            {**payload, "compact": True}
+        )
+        expected = mhn.MHNCalculator().calculate(payload)
+
+        self.assertEqual(response["matrix"], expected["matrix"])
+        self.assertEqual(response["lockedTuples"], [[0, 1, 0], [0, 3, 0]])
+        self.assertFalse(
+            any(
+                operation.get("op") in ("rowTranslation", "rowTranslate")
+                for operation in response["compactedPayload"]["ops"]
+            )
+        )
+        self.assertTrue(
+            all(
+                coordinate not in ([0, 1, 0], [0, 3, 0])
+                for operation in response["compactedPayload"]["ops"]
+                if operation.get("op") == "permute"
+                for cycle in operation["cycles"]
+                for coordinate in cycle
+            )
         )
 
     def test_local_translation_from_empty_row_keeps_source_destination(self):
-        response = server.MHNCalculator().calculate(
+        response = mhn.MHNCalculator().calculate(
             {
                 "rows": 2,
                 "cols": 2,
@@ -176,6 +392,147 @@ class PermutationTests(unittest.TestCase):
 
 
 class SlowFastTests(unittest.TestCase):
+    def test_instance_slow_fast_updates_matrix_and_dimensions(self):
+        calculator = mhn.MHNCalculator(rows=1, cols=6, muxMax=2)
+
+        matrix = calculator.apply_slow_fast(
+            {
+                "rows": [{"row": 0, "count": 2, "objects": 1}],
+                "objects": 1,
+            }
+        )
+
+        self.assertIs(matrix, calculator.matrix)
+        self.assertEqual((calculator.rows, calculator.cols, calculator.muxMax), (1, 6, 1))
+        self.assertEqual(
+            [cell[0] for cell in calculator.matrix[0]],
+            [[0, 3], [0, 0], [0, 0], [0, 3], [0, 0], [0, 0]],
+        )
+
+    def test_instance_slow_fast_operation_tracks_locked_tuples(self):
+        calculator = mhn.MHNCalculator(rows=1, cols=4, muxMax=1)
+        calculator.apply_operation(
+            {
+                "op": "slowFast",
+                "rows": [{"row": 0, "count": 2, "objects": 1}],
+                "objects": 1,
+                "lockNoThrows": True,
+            }
+        )
+
+        with self.assertRaisesRegex(ValueError, "locked"):
+            calculator.apply_operation(
+                {"op": "local", "row": 0, "col": 1, "delta": 1}
+            )
+
+    def test_slow_fast_leaves_no_throw_tuples_unlocked_by_default(self):
+        response = mhn.MHNCalculator().calculate(
+            {
+                "rows": 1,
+                "cols": 4,
+                "ops": [
+                    {
+                        "op": "slowFast",
+                        "rows": [{"count": 2, "objects": 1}],
+                        "objects": 1,
+                    },
+                    {"op": "permute", "cycles": [[0, 0], [0, 1]]},
+                ],
+            }
+        )
+
+        self.assertEqual(response["lockedTuples"], [])
+
+    def test_slow_fast_locks_no_throw_tuples(self):
+        response = mhn.MHNCalculator().calculate(
+            {
+                "rows": 1,
+                "cols": 4,
+                "ops": [
+                    {
+                        "op": "slowFast",
+                        "rows": [{"count": 2, "objects": 1}],
+                        "objects": 1,
+                        "lockNoThrows": True,
+                    }
+                ],
+            }
+        )
+
+        self.assertEqual(response["lockedTuples"], [[0, 1, 0], [0, 3, 0]])
+
+    def test_locked_tuples_reject_translations_and_permutations(self):
+        setup = {
+            "op": "slowFast",
+            "rows": [{"count": 2, "objects": 1}],
+            "objects": 1,
+            "lockNoThrows": True,
+        }
+        operations = [
+            {"op": "local", "row": 0, "col": 1, "delta": 1},
+            {"op": "global", "delta": 1},
+            {"op": "permute", "cycles": [[0, 0], [0, 1]]},
+            {"op": "cyclic", "row": 0, "shift": 1},
+        ]
+        for operation in operations:
+            with self.subTest(operation=operation):
+                with self.assertRaisesRegex(ValueError, "locked"):
+                    mhn.MHNCalculator().calculate(
+                        {
+                            "rows": 1,
+                            "cols": 4,
+                            "ops": [setup, operation],
+                        }
+                    )
+
+    def test_row_translation_skips_locked_tuples_and_keeps_cross_row_destination(self):
+        response = mhn.MHNCalculator().calculate(
+            {
+                "rows": 2,
+                "cols": 4,
+                "ops": [
+                    {
+                        "op": "slowFast",
+                        "rows": [
+                            {"row": 0, "count": 2, "objects": 1, "destination": 1},
+                            {"row": 1, "count": 2, "objects": 1},
+                        ],
+                        "lockNoThrows": True,
+                    },
+                    {"op": "rowTranslation", "row": 0, "delta": 1},
+                ],
+            }
+        )
+
+        matrix = response["matrix"]
+        self.assertEqual(matrix[0][1][0], [0, 0])
+        self.assertEqual(matrix[0][3][0], [0, 0])
+        self.assertEqual([matrix[0][column][0] for column in (0, 2)], [[1, 4], [1, 4]])
+
+    def test_row_translation_inverse_restores_slow_fast_active_throws(self):
+        setup = {
+            "op": "slowFast",
+            "rows": [{"count": 2, "objects": 1}],
+            "objects": 1,
+            "lockNoThrows": True,
+        }
+        original = mhn.MHNCalculator().calculate(
+            {"rows": 1, "cols": 4, "ops": [setup]}
+        )["matrix"]
+        response = mhn.MHNCalculator().calculate(
+            {
+                "rows": 1,
+                "cols": 4,
+                "ops": [
+                    setup,
+                    {"op": "rowTranslation", "row": 0, "delta": 1},
+                    {"op": "rowTranslation", "row": 0, "delta": -1},
+                ],
+            }
+        )
+
+        self.assertEqual(response["matrix"], original)
+
     def test_payload_uses_only_top_level_dimensions_and_operations(self):
         payload = {
             "size": {"rows": 9, "cols": 9, "muxMax": 9},
@@ -189,7 +546,7 @@ class SlowFastTests(unittest.TestCase):
             ],
         }
 
-        rows, cols, mux_max, operations = server.MHNCalculator().canonicalize_payload(payload)
+        rows, cols, mux_max, operations = mhn.MHNCalculator().canonicalize_payload(payload)
 
         self.assertEqual((rows, cols, mux_max), (2, 6, 1))
         self.assertEqual(operations, [])
@@ -211,7 +568,7 @@ class SlowFastTests(unittest.TestCase):
             ],
         }
 
-        response = server.MHNCalculator().calculate(payload)
+        response = mhn.MHNCalculator().calculate(payload)
 
         self.assertEqual(response["period"], 6)
         self.assertEqual(response["rowNames"], ["AL", "AR"])
@@ -247,7 +604,7 @@ class SlowFastTests(unittest.TestCase):
             ],
         }
 
-        matrix = server.MHNCalculator().calculate(payload)["matrix"]
+        matrix = mhn.MHNCalculator().calculate(payload)["matrix"]
 
         self.assertEqual(
             [entry[0][1] for entry in matrix[0]],
@@ -279,11 +636,14 @@ class SlowFastTests(unittest.TestCase):
         }
 
         with self.assertRaisesRegex(ValueError, "multiple of the slow-fast LCM"):
-            server.MHNCalculator().calculate(payload)
+            mhn.MHNCalculator().calculate(payload)
 
 
 class MHNCalculatorTests(unittest.TestCase):
     def test_calculator_class_matches_module_api(self):
+        self.assertIs(calculator_module.MHNCalculator, mhn.MHNCalculator)
+        self.assertIs(server.MHNCalculator, mhn.MHNCalculator)
+        self.assertIsInstance(calculator_module.MHNCalculator().mhn, mhn.MHN)
         payload = {
             "rows": 1,
             "cols": 2,
@@ -291,9 +651,9 @@ class MHNCalculatorTests(unittest.TestCase):
             "ops": [{"op": "local", "row": 0, "col": 0, "delta": 1}],
         }
 
-        calculator = server.MHNCalculator()
+        calculator = mhn.MHNCalculator()
 
-        self.assertEqual(calculator.calculate(payload), server.MHNCalculator().calculate(payload))
+        self.assertEqual(calculator.calculate(payload), mhn.MHNCalculator().calculate(payload))
 
     def test_flask_api_and_static_routes(self):
         client = server.app.test_client()
@@ -322,7 +682,14 @@ class MHNCalculatorTests(unittest.TestCase):
         self.assertEqual(patterns.status_code, 200)
         self.assertIn("ABC_2ct_3ct_feed.mhn", patterns.get_json()["files"])
         self.assertEqual(templates.status_code, 200)
-        self.assertEqual(templates.get_json()["files"], ["ABC6.mhn"])
+        self.assertLessEqual(
+            {
+                "ABC_6.2.mhn",
+                "ABC_6.mhn",
+                "slow-fast_3ct_4ct_AB_6.mhn",
+            },
+            set(templates.get_json()["files"]),
+        )
         self.assertEqual(unknown.status_code, 404)
 
     def test_help_post_operation_returns_documentation_dict(self):

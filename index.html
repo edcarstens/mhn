@@ -94,6 +94,11 @@
         outline: 3px solid #f59e0b;
         outline-offset: -3px;
       }
+      .mhn-slot.locked {
+        color: #6b7280;
+        cursor: not-allowed;
+        text-decoration: line-through;
+      }
       .row-controls {
         display: flex;
         gap: 3px;
@@ -142,13 +147,11 @@
       <h2>Matrix view</h2>
       <div id="matrixView" class="matrix-wrap"></div>
       <div>
-        <button id="translateMinus" style="background:#b91c1c;">− Period</button>
-        <button id="translatePlus" style="background:#15803d; margin-left: 0.5rem;">+ Period</button>
         <button id="permute" style="background:#7c3aed; margin-left: 0.5rem;">Permute</button>
         <button id="compact" style="background:#0369a1; margin-left: 0.5rem;">Compact</button>
         <button id="clearSelection" style="background:#6b7280; margin-left: 0.5rem;">Clear selection</button>
       </div>
-      <div class="legend">0 = no throw; click cells to select throws. Select one tuple to use its row controls for a local translation by one period; otherwise use the controls for row translation.</div>
+      <div class="legend">When enabled, slow-fast no-throw tuples are locked. Select one unlocked tuple to use its row controls for a local translation by one period; otherwise the controls rotate unlocked tuples in that row. Select two or more tuples to permute them.</div>
     </div>
 
     <div class="panel">
@@ -182,7 +185,7 @@
       const libraryFiles = document.getElementById('libraryFiles');
       const selectedCells = new Set();
       let currentMatrix = [];
-      let translationEnabled = [];
+      let lockedCells = new Set();
       let rowNames = [];
       const undoStack = [];
       const redoStack = [];
@@ -215,7 +218,7 @@
         return {
           payload: payloadEl.value,
           matrix: JSON.parse(JSON.stringify(currentMatrix)),
-          translationEnabled: [...translationEnabled],
+          lockedCells: [...lockedCells],
           rowNames: [...rowNames]
         };
       }
@@ -233,40 +236,11 @@
 
       function restoreState(state) {
         payloadEl.value = state.payload;
-        translationEnabled = [...state.translationEnabled];
+        lockedCells = new Set(state.lockedCells || []);
         rowNames = [...(state.rowNames || [])];
         selectedCells.clear();
         renderMatrix(state.matrix);
         updateHistoryButtons();
-      }
-
-      function rowsForCrossRowPermutation(operation) {
-        const cycles = operation.cycles || operation.permutation || [];
-        const normalized = cycles.length && Array.isArray(cycles[0]) &&
-          typeof cycles[0][0] === 'number' ? [cycles] : cycles;
-        const rows = new Set();
-        for (const cycle of normalized) {
-          const cycleRows = new Set((cycle || []).map((point) => Number(point[0])));
-          if (cycleRows.size > 1) {
-            cycleRows.forEach((row) => rows.add(row));
-          }
-        }
-        return rows;
-      }
-
-      function disableRowsForOperation(operation) {
-        rowsForCrossRowPermutation(operation).forEach((row) => {
-          translationEnabled[row] = false;
-        });
-      }
-
-      function initializeTranslationState(rows, operations) {
-        translationEnabled = Array.from({ length: rows }, () => true);
-        for (const operation of operations) {
-          if ((operation.op || operation.type || operation.kind) === 'permute') {
-            disableRowsForOperation(operation);
-          }
-        }
       }
 
       function labelForRow(index) {
@@ -290,15 +264,17 @@
         }
 
         const body = matrix.map((row, r) => {
-          const enabled = translationEnabled[r] !== false;
-          const disabled = enabled ? '' : ' disabled';
           const selection = selectedCells.size === 1
             ? [...selectedCells][0].split(':').map(Number)
             : null;
           const selectedInRow = selection && selection[0] === r;
+          const rowHasUnlockedTuple = row.some((column, c) =>
+            column.some((_, slot) => !lockedCells.has(`${r}:${c}:${slot}`))
+          );
+          const rowDisabled = rowHasUnlockedTuple ? '' : ' disabled';
           const controls = selectedInRow
             ? `<button class="local-minus" data-row="${r}" title="Subtract one period from the selected throw">-${cols}</button><button class="local-plus" data-row="${r}" title="Add one period to the selected throw">+${cols}</button>`
-            : `<button class="row-minus" data-row="${r}"${disabled}>-1</button><button class="row-plus" data-row="${r}"${disabled}>+1</button>`;
+            : `<button class="row-minus" data-row="${r}"${rowDisabled}>-1</button><button class="row-plus" data-row="${r}"${rowDisabled}>+1</button>`;
           const cells = [`<div class="mhn-cell"><strong>${labelForRow(r)}</strong></div><div class="mhn-cell row-controls">${controls}</div>`];
           for (let c = 0; c < row.length; c++) {
             const slotValues = row[c] || [[0, 0]];
@@ -309,9 +285,14 @@
               const destLabel = Number.isInteger(dest) ? labelForRow(dest) : String(dest);
               const display = value === 0 && Number(dest) === r ? '0' : `${destLabel}${value}`;
               const key = `${r}:${c}:${slot}`;
+              const isLocked = lockedCells.has(key);
               const selectedClass = selectedCells.has(key) ? ' selected' : '';
+              const lockedClass = isLocked ? ' locked' : '';
               const cellClass = value === 0 ? 'empty' : 'nonzero';
-              return `<span class="mhn-slot ${cellClass}${selectedClass}" data-cell="${key}" title="Select ${labelForRow(r)} beat ${c}, slot ${slot}">${display}</span>`;
+              const title = isLocked
+                ? `Locked no-throw tuple at ${labelForRow(r)} beat ${c}, slot ${slot}`
+                : `Select ${labelForRow(r)} beat ${c}, slot ${slot}`;
+              return `<span class="mhn-slot ${cellClass}${selectedClass}${lockedClass}" data-cell="${key}" title="${title}">${display}</span>`;
             }).join('');
             cells.push(`<div class="mhn-cell selectable">${displays}</div>`);
           }
@@ -322,6 +303,9 @@
         matrixViewEl.querySelectorAll('[data-cell]').forEach((cell) => {
           cell.addEventListener('click', () => {
             const key = cell.dataset.cell;
+            if (lockedCells.has(key)) {
+              return;
+            }
             if (selectedCells.has(key)) {
               selectedCells.delete(key);
             } else {
@@ -334,7 +318,8 @@
           button.addEventListener('click', () => {
             const delta = button.classList.contains('row-plus') || button.classList.contains('local-plus') ? 1 : -1;
             if (button.classList.contains('local-minus') || button.classList.contains('local-plus')) {
-              translateSelected(delta);
+              const [row, col, slot] = [...selectedCells][0].split(':').map(Number);
+              applyLocalTranslation(row, col, slot, delta);
             } else {
               applyRowTranslation(Number(button.dataset.row), delta);
             }
@@ -393,12 +378,7 @@
         }
       });
 
-      async function translateSelected(delta) {
-        if (!selectedCells.size) {
-          resultEl.textContent = 'Select at least one matrix cell first.';
-          return;
-        }
-
+      async function applyLocalTranslation(row, col, slot, delta) {
         const before = stateSnapshot();
         let body;
         try {
@@ -409,10 +389,7 @@
         }
 
         body.ops = Array.isArray(body.ops) ? body.ops : [];
-        for (const key of selectedCells) {
-          const [row, col, slot] = key.split(':').map(Number);
-          body.ops.push({ op: 'local', row, col, slot, delta });
-        }
+        body.ops.push({ op: 'local', row, col, slot, delta });
         payloadEl.value = JSON.stringify(body, null, 2);
 
         try {
@@ -429,6 +406,7 @@
           resultEl.textContent = JSON.stringify(json, null, 2);
           commitHistory(before);
           selectedCells.clear();
+          lockedCells = new Set((json.lockedTuples || []).map((point) => point.join(':')));
           rowNames = json.rowNames || rowNames;
           renderMatrix(json.matrix || []);
         } catch (err) {
@@ -468,8 +446,8 @@
           }
           resultEl.textContent = JSON.stringify(json, null, 2);
           commitHistory(before);
-          disableRowsForOperation(body.ops[body.ops.length - 1]);
           selectedCells.clear();
+          lockedCells = new Set((json.lockedTuples || []).map((point) => point.join(':')));
           rowNames = json.rowNames || rowNames;
           renderMatrix(json.matrix || []);
         } catch (err) {
@@ -479,9 +457,6 @@
       }
 
       async function applyRowTranslation(row, delta) {
-        if (translationEnabled[row] === false) {
-          return;
-        }
         const before = stateSnapshot();
         let body;
         try {
@@ -506,6 +481,7 @@
           payloadEl.value = JSON.stringify(body, null, 2);
           resultEl.textContent = JSON.stringify(json, null, 2);
           commitHistory(before);
+          lockedCells = new Set((json.lockedTuples || []).map((point) => point.join(':')));
           rowNames = json.rowNames || rowNames;
           renderMatrix(json.matrix || []);
         } catch (err) {
@@ -540,7 +516,7 @@
           payloadEl.value = JSON.stringify(compacted, null, 2);
           resultEl.textContent = JSON.stringify(json, null, 2);
           commitHistory(before);
-          initializeTranslationState(json.rows || compacted.rows || 1, compacted.ops || []);
+          lockedCells = new Set((json.lockedTuples || []).map((point) => point.join(':')));
           rowNames = json.rowNames || rowNames;
           renderMatrix(json.matrix || []);
         } catch (err) {
@@ -548,8 +524,6 @@
         }
       }
 
-      document.getElementById('translateMinus').addEventListener('click', () => translateSelected(-1));
-      document.getElementById('translatePlus').addEventListener('click', () => translateSelected(1));
       document.getElementById('permute').addEventListener('click', permuteSelected);
       document.getElementById('compact').addEventListener('click', compact);
       document.getElementById('clearSelection').addEventListener('click', () => {
@@ -615,7 +589,8 @@
           undoStack.length = 0;
           redoStack.length = 0;
           updateHistoryButtons();
-          initializeTranslationState(json.rows || body.rows || 1, body.ops || []);
+          selectedCells.clear();
+          lockedCells = new Set((json.lockedTuples || []).map((point) => point.join(':')));
           rowNames = json.rowNames || [];
           renderMatrix(json.matrix || []);
         } catch (err) {

@@ -1,7 +1,8 @@
 # MHN Calculator (Python)
 
-This is the Python 3 port of the MHN calculator. It uses Flask and keeps the
-browser client/API contract of the original Node.js application.
+This is the Python 3 port of the MHN calculator. The MHN engine lives in
+`mhn.py`; `server.py` provides the Flask HTTP and static-file service. The
+browser client/API contract of the original Node.js application is preserved.
 
 ## Run
 
@@ -33,24 +34,38 @@ server and public port.
 The API accepts `GET /api?data=...` and `POST /api` JSON requests. Payloads use
 top-level `rows`, `cols`, `muxMax`, and `ops` fields. Supported operations are
 `cyclic`/`phaseShift`, `global`, `local`, `rowTranslation`, `permute`, and
-`slowFast`. A `POST /api` request with `{"op": "help"}` (or an `ops` entry
-with `{"op": "help"}`) returns the complete API documentation as a dictionary.
+`slowFast`. A slow-fast operation can opt in to locking its no-throw tuples
+with `"lockNoThrows": true`; locked tuples cannot be translated or permuted.
+A `POST /api` request with
+`{"op": "help"}` (or an `ops` entry with `{"op": "help"}`) returns the
+complete API documentation as a dictionary.
 GET also supports help through a URL-encoded `data` payload. The browser's
 Help button displays human-readable GUI instructions and API usage.
 The Load Pattern and Load Template buttons list `.mhn` files from `patterns`
 and `patterns/templates`, respectively.
 
-The calculation engine is exposed as `server.MHNCalculator` for Python
-callers:
+The calculation engine is exposed as `calculator.MHNCalculator` for Python callers:
 
 ```python
-from server import MHNCalculator
+from calculator import MHNCalculator
 
-result = MHNCalculator().calculate(payload)
+payload = {"rows": 2, "cols": 6, "muxMax": 1, "ops": []}
+calculator = MHNCalculator()
+result = calculator.calculate(payload)
+
+# Direct matrix operations update calculator.matrix.
+calculator = MHNCalculator(rows=2, cols=6, muxMax=1)
+calculator.apply_operation({"op": "local", "row": 0, "col": 0, "delta": 1})
+matrix = calculator.matrix
 ```
 
-Its public methods use Sphinx-style docstrings. The HTTP handler owns one
-calculator instance and calls `calculate` directly.
+`mhn.MHNCalculator` and `server.MHNCalculator` remain available for
+compatibility. The calculator owns an `MHN` object (`calculator.mhn`) for matrix state.
+Permutation is delegated to that object; other operations remain on the
+calculator during the ongoing refactor. The engine's
+matrix operations act on the instance's `matrix`; `calculate` resets the
+instance to the dimensions in its payload before applying the operations.
+The HTTP handler calls `calculate` directly.
 
 Each matrix entry has the form `[destination row, relative throw-height]`.
 The destination row identifies the row where the throw lands. The relative
@@ -71,21 +86,25 @@ counts. Each row's `count` is the number of throws per period, so throws are
 spaced by `cols / count` columns. They are placed at `syncBeat`, then at that
 interval, and their heights are `(cols / count) * objects` for that row. Row
 `name` values are returned as `rowNames` and used by the matrix view. A row may
-optionally specify `destination` (defaulting to that row's index).
+optionally specify `destination` (defaulting to that row's index). Set
+`"lockNoThrows": true` on the `slowFast` operation to lock its remaining
+no-throw tuples; locking is disabled by default to preserve existing patterns.
 
-In the matrix view, click entries to select them. `+ Period` and `- Period`
-apply an integer number of periods as a local translation to every selected
-entry. `Permute` applies a cycle permutation to two or more entries in their
-selection order. Permuting preserves
+In the matrix view, click entries to select them. When exactly one entry is
+selected, the `+N` and `-N` controls in its row apply a local translation by
+one period. `Permute` applies a cycle permutation to two or more entries in
+their selection order. Permuting preserves
 absolute landing beats: each selected throw's source beat plus height is
-recomputed as a relative height at its new source beat.
+recomputed as a relative height at its new source beat. If `lockNoThrows` is
+enabled, slow-fast no-throw tuples are locked, and permutations involving a
+locked tuple are rejected.
 
-`Compact` combines row translations for the same row by summing their
-`delta` values. It also tracks each tuple's coordinate through the permutation
-sequence, remaps local translations to the tuple's original coordinate, and
-replaces the sequence with one equivalent `permute` operation. It only rewrites
-payloads containing at most one setup operation plus translations and permutations;
-payloads with other intervening operations return an error.
+`Compact` combines local translations and simplifies permutation sequences.
+Row translations are expanded into equivalent permutations over unlocked
+tuples plus local translations, so locked tuples remain untouched while the
+result can still be compacted. Compaction rewrites payloads containing at most
+one setup operation plus translations and permutations; payloads with other
+intervening operations return an error.
 
 API clients can request the same transformation without using the browser:
 
@@ -105,19 +124,23 @@ The response includes the compact request as `compactedPayload`. A terminal
 `{ "op": "compact" }` entry in `ops` is also accepted.
 The server evaluates both the original and compact operation sequences and
 returns an error if their matrices or periods differ.
-After compaction, row translations targeting the same row and local
-translations targeting the same `(row, col, slot)` are combined by summing
-their deltas; zero-sum translations are removed.
 
-The matrix view provides `+1` and `-1` controls for legal `rowTranslation`
-operations. When exactly one tuple is selected, the controls in its row instead
-show `+N` and `-N`, where `N` is the matrix period in columns; they apply a
-local translation to that tuple. Local and row translation deltas must be
-integers. A row translation is rejected unless all nonzero throws in that row
-target the same row. Cross-row permutations disable row-translation controls
-for the rows they involve, but do not prevent local translation of a selected
-tuple. Undo and Redo restore the complete client state without posting a new
-operation.
+The matrix view provides `+1` and `-1` controls for row translations. When
+exactly one tuple is selected, the controls in its row instead show `+N` and
+`-N`, where `N` is the matrix period in columns; they apply a local translation
+to that tuple. The row operation cycles unlocked tuples within each row and
+multiplex slot: `+1` cycles in descending column order and adds one period to
+the tuple that wraps into the highest unlocked column; `-1` performs the
+inverse ascending cycle and subtracts one period from the tuple that wraps into
+the lowest unlocked column. With every column unlocked, each tuple's height is
+adjusted by one as it cycles to the neighboring column, matching the former
+per-throw height change. Slow-fast no-throw tuples are locked at their matrix
+coordinates when `lockNoThrows` is enabled, displayed as locked, and excluded
+from selection. Direct
+API local translations, permutations, global translations, and cyclic shifts
+that would change a locked tuple are rejected. Cross-row throws do not disable
+row translations. Translation deltas must be integers. Undo and Redo restore
+the complete client state without posting a new operation.
 
 To export the example 10-object slow-fast pattern through the API, run:
 

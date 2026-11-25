@@ -1,0 +1,397 @@
+"""MHN calculation engine and pattern operations."""
+
+import copy
+import math
+
+
+HELP_DOCUMENTATION = {
+    "service": "MHN Calculator",
+    "endpoint": {
+        "url": "/api",
+        "methods": ["GET", "POST"],
+        "post": "Send a JSON object. A help request returns this documentation.",
+        "get": "Use the data, json, or payload query parameter with a JSON object. Help is supported with op=help.",
+    },
+    "payload": {
+        "rows": "Number of matrix rows (positive integer, default 1).",
+        "cols": "Number of matrix columns (positive integer, default 1).",
+        "muxMax": "Maximum slots per matrix cell (positive integer, default 1).",
+        "ops": "Operations applied in order to a fresh matrix.",
+    },
+    "gui": {
+        "getting_started": [
+            "Edit the JSON payload in the text box, or load a sample.",
+            "Click Calculate MHN to send the payload and display the matrix.",
+            "The Result panel shows the complete server response.",
+        ],
+        "matrix": [
+            "Click a matrix entry to select or deselect it.",
+            "When exactly one entry is selected, the controls in its row show +N and -N for the matrix period in columns and apply a local translation to that entry.",
+            "When lockNoThrows is enabled on slowFast, its no-throw tuples are locked and cannot be selected, translated, or permuted.",
+            "Permute cycles two or more unlocked selected entries in their selection order.",
+            "Otherwise, the row +1 and -1 buttons rotate unlocked tuples within each multiplex slot and adjust the wrapped tuple by one period.",
+            "Clear selection removes all selected entries.",
+        ],
+        "workflow": [
+            "Undo and Redo restore changes made through the matrix controls.",
+            "Compact combines local translations and simplifies supported permutations, including row translations.",
+            "Load Pattern and Load Template let you choose an MHN file and calculate it.",
+        ],
+        "notation": [
+            "A matrix entry is [destination row, relative throw-height].",
+            "The destination row is where the throw lands; the relative throw-height is the number of beats from the source column to its landing column.",
+            "The displayed shorthand 0 means no throw and expands to [source row, 0]; [other row, 0] is an intermediate zero-height cross-row entry, not a no-throw entry.",
+            "Negative relative throw-heights are valid intermediate MHN values, often produced by permutations; they represent algebraic backward-time or antiball notation, not a physically backward-traveling ball.",
+            "Rows are labeled A, B, C, and so on unless a slowFast operation supplies names.",
+        ],
+    },
+    "operations": {
+        "help": {
+            "request": {"op": "help"},
+            "description": "Return this documentation dictionary.",
+        },
+        "cyclic": {
+            "request": {"op": "cyclic", "shift": 1, "direction": "right"},
+            "description": "Cyclically shift a row, or all rows when row is omitted.",
+            "fields": ["row", "shift", "direction"],
+            "constraint": "Cannot shift a row containing locked tuples.",
+            "alias": "phaseShift",
+        },
+        "global": {
+            "request": {"op": "global", "delta": 1},
+            "description": "Add delta to every throw height; rejected when locked tuples exist.",
+            "fields": ["delta"],
+        },
+        "local": {
+            "request": {"op": "local", "row": 0, "col": 0, "slot": 0, "delta": 1},
+            "description": "Add an integer number of periods to one selected throw.",
+            "fields": ["row", "col", "slot", "delta"],
+            "constraint": "delta must be an integer and the tuple must not be locked.",
+        },
+        "rowTranslation": {
+            "request": {"op": "rowTranslation", "row": 0, "delta": 1},
+            "description": "Rotate unlocked tuples within each multiplex slot and adjust the wrapped tuple by one period per delta.",
+            "fields": ["row", "delta"],
+            "alias": "rowTranslate",
+            "constraint": "delta must be an integer; locked tuples are excluded from the rotation.",
+        },
+        "permute": {
+            "request": {"op": "permute", "cycles": [[0, 0], [1, 0]]},
+            "description": "Permute unlocked matrix coordinates while preserving absolute landing beats.",
+            "fields": ["cycles"],
+            "constraint": "A cycle cannot include a locked tuple.",
+            "aliases": ["permutation", "permuteCycle", "permutationCycle"],
+        },
+        "slowFast": {
+            "request": {
+                "op": "slowFast",
+                "rows": [{"name": "A", "count": 4}, {"name": "B", "count": 5}],
+                "objects": 3,
+                "lockNoThrows": True,
+            },
+            "description": "Build a slow-fast pattern. Each row specifies count, syncBeat, name, and objects. Optionally lock no-throw tuples.",
+            "fields": ["rows", "objects", "aCount", "bCount", "syncBeat", "lockNoThrows"],
+            "constraint": "The requested column count must be a positive multiple of the row-count LCM.",
+        },
+        "compact": {
+            "request": {"compact": True},
+            "description": "Compact repeated local translations and supported permutations, then verify equivalence.",
+            "fields": ["compact"],
+            "constraint": "At most one setup operation plus translations and permutations can be compacted; row translations are expanded into equivalent permutations and local translations.",
+        },
+    },
+    "response": {
+        "calculation": "Returns matrix, period, totals, row balance, operations, and row names.",
+        "errors": "Invalid requests return HTTP 400 with an error string.",
+        "matrix": "matrix[row][column][slot] is [destination_row, relative_throw_height], where destination_row is the landing row and relative_throw_height is the number of beats from the source column to the landing column.",
+        "lockedTuples": "Coordinates [row, column, slot] of no-throw tuples locked by slowFast operations with lockNoThrows enabled.",
+    },
+}
+
+
+def as_number(value, fallback):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return fallback
+    return number if math.isfinite(number) else fallback
+
+
+def as_index(value, fallback):
+    return int(as_number(value, fallback))
+
+
+def is_non_negative_integer(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def gcd(a, b):
+    return math.gcd(abs(int(a)), abs(int(b))) or 1
+
+
+def lcm(a, b):
+    return int(a * b / gcd(a, b))
+
+
+def normalize_entry(dest_row, value):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return [dest_row if math.isfinite(dest_row) else 0, value]
+    if isinstance(value, list):
+        dest = value[0] if value and isinstance(value[0], (int, float)) else dest_row
+        height = as_number(value[1] if len(value) > 1 else 0, 0)
+        return [dest, height]
+    if isinstance(value, dict):
+        dest = next(
+            (value[key] for key in ("dest", "destination", "to", "row") if key in value),
+            dest_row,
+        )
+        height = next(
+            (value[key] for key in ("height", "throw", "value", "amount") if key in value),
+            0,
+        )
+        return [as_number(dest, 0), as_number(height, 0)]
+    return [dest_row, 0]
+
+
+def read_destination(value, fallback_row):
+    if isinstance(value, list) and value:
+        return value[0] if isinstance(value[0], (int, float, str)) else fallback_row
+    if isinstance(value, dict):
+        for key in ("dest", "destination", "to", "row", "site"):
+            if key in value:
+                candidate = value[key]
+                try:
+                    return float(candidate)
+                except (TypeError, ValueError):
+                    return candidate
+    return fallback_row
+
+
+def coordinate(entry):
+    if (
+        not isinstance(entry, list)
+        or len(entry) not in (2, 3)
+        or not all(is_non_negative_integer(value) for value in entry)
+    ):
+        raise ValueError(
+            "Permutation coordinates must contain non-negative integer indices."
+        )
+    values = entry
+    return (values + [0, 0])[:3]
+
+
+def valid_coordinate(matrix, point):
+    row, column, slot = point
+    return (
+        0 <= row < len(matrix)
+        and 0 <= column < len(matrix[row])
+        and 0 <= slot < len(matrix[row][column])
+    )
+
+
+def apply_local_translation(matrix, operation, locked_coordinates=None):
+    """Translate one throw by one matrix period per delta."""
+    result = copy.deepcopy(matrix)
+    row = as_index(operation.get("row", operation.get("r", 0)), 0)
+    column = as_index(operation.get("col", operation.get("c", 0)), 0)
+    slot = as_index(operation.get("slot", operation.get("s", 0)), 0)
+    delta = as_number(operation.get("delta", operation.get("amount", 1)), 1)
+    if not float(delta).is_integer():
+        raise ValueError("Local translation delta must be an integer.")
+    delta *= len(result[0])
+    if 0 <= row < len(result) and 0 <= column < len(result[row]) and 0 <= slot < len(result[row][column]):
+        if (row, column, slot) in (locked_coordinates or set()):
+            raise ValueError("Local translation cannot change a locked tuple.")
+        target = result[row][column][slot]
+        destination = target[0] if isinstance(target, list) else row
+        height = target[1] if isinstance(target, list) else target
+        result[row][column][slot] = [destination, as_number(height, 0) + delta]
+    return result
+
+
+def locked_tuples(matrix):
+    """Return coordinates of source-row zero-height entries."""
+    return {
+        (row, column, slot)
+        for row, row_values in enumerate(matrix)
+        for column, entries in enumerate(row_values)
+        for slot, entry in enumerate(entries)
+        if isinstance(entry, list)
+        and len(entry) >= 2
+        and entry[0] == row
+        and as_number(entry[1], 0) == 0
+    }
+
+
+class MHN:
+    """Stateful MHN matrix with operations that transform its entries."""
+
+    def __init__(
+        self,
+        rows=1,
+        cols=3,
+        muxMax=1,
+        matrix=None,
+        locked_coordinates=None,
+    ):
+        self.rows = max(as_index(rows, 1), 1)
+        self.cols = max(as_index(cols, 3), 1)
+        self.muxMax = max(as_index(muxMax, 1), 1)
+        self.locked_coordinates = set(locked_coordinates or ())
+        if matrix is None:
+            self.build_matrix()
+        else:
+            self.matrix = copy.deepcopy(matrix)
+            self.rows = len(self.matrix)
+            self.cols = len(self.matrix[0]) if self.matrix else 0
+            self.muxMax = max(
+                (len(column) for row in self.matrix for column in row),
+                default=0,
+            )
+
+    def build_matrix(self):
+        self.matrix = [
+            [
+                [[row, 0] for _ in range(self.muxMax)]
+                for _ in range(self.cols)
+            ]
+            for row in range(self.rows)
+        ]
+        return self.matrix
+
+    def clone_matrix(self):
+        return copy.deepcopy(self.matrix)
+
+    def apply_permutation_cycle(self, operation, locked_coordinates=None):
+        """Permute entries while preserving their absolute landing times."""
+        locks = (
+            self.locked_coordinates
+            if locked_coordinates is None
+            else locked_coordinates
+        )
+        cycles = operation.get("cycles", [])
+        result = self.clone_matrix()
+        if not isinstance(cycles, list):
+            return self.matrix
+        # If cycles is really 1 cycle, convert it to cycles
+        if (
+            len(cycles) >= 2
+            and all(
+                isinstance(point, list) and len(point) in (2, 3)
+                for point in cycles
+            )
+            and all(
+                is_non_negative_integer(value)
+                for point in cycles
+                for value in point
+            )
+        ):
+            cycles = [cycles]
+        for cycle in cycles:
+            if not isinstance(cycle, list) or len(cycle) < 2:
+                continue
+            points = [coordinate(entry) for entry in cycle]
+            if not all(valid_coordinate(result, point) for point in points):
+                continue
+            if any(tuple(point) in locks for point in points):
+                raise ValueError("Permutation cannot involve locked tuples.")
+            values = []
+            for point in points:
+                value = copy.deepcopy(result[point[0]][point[1]][point[2]])
+                if not isinstance(value, list) or len(value) < 2:
+                    value = [point[0], as_number(value, 0)]
+                values.append({
+                    "destination": value[0],
+                    "absolute_time": point[1] + as_number(value[1], 0),
+                })
+            for index, point in enumerate(points):
+                target = points[(index + 1) % len(points)]
+                value = values[index]
+                result[target[0]][target[1]][target[2]] = [
+                    value["destination"],
+                    value["absolute_time"] - target[1],
+                ]
+        self.matrix = result
+        return self.matrix
+
+    def apply_row_translation(self, operation, locked_coordinates=None):
+        """Rotate unlocked tuples in a row and adjust each wrapped tuple by a period."""
+        locks = (
+            self.locked_coordinates
+            if locked_coordinates is None
+            else locked_coordinates
+        )
+        row = as_index(operation.get("row", operation.get("r", 0)), 0)
+        delta = as_number(operation.get("delta", operation.get("amount", 1)), 1)
+        if not float(delta).is_integer():
+            raise ValueError("Row translation delta must be an integer.")
+        if row < 0 or row >= len(self.matrix):
+            raise ValueError(f"Row translation row is out of range: {row}.")
+
+        result = self.clone_matrix()
+        direction = 1 if delta > 0 else -1
+        steps = abs(int(delta))
+        for slot in range(
+            max((len(column) for column in result[row]), default=0)
+        ):
+            columns = [
+                column
+                for column in range(len(result[row]))
+                if slot < len(result[row][column])
+                and (row, column, slot) not in locks
+            ]
+            if not columns:
+                continue
+            complete_cycles, remaining_steps = divmod(steps, len(columns))
+            if complete_cycles:
+                for column in columns:
+                    result = apply_local_translation(
+                        result,
+                        {
+                            "row": row,
+                            "col": column,
+                            "slot": slot,
+                            "delta": direction * complete_cycles,
+                        },
+                        locks,
+                    )
+            for _ in range(remaining_steps):
+                cycle = [
+                    [row, column, slot]
+                    for column in sorted(
+                        columns,
+                        reverse=direction > 0,
+                    )
+                ]
+                permutation = MHN(
+                    matrix=result,
+                    locked_coordinates=locks,
+                )
+                result = permutation.apply_permutation_cycle(
+                    {"cycles": [cycle]}
+                )
+                wrapped_column = (
+                    max(columns) if direction > 0 else min(columns)
+                )
+                result = apply_local_translation(
+                    result,
+                    {
+                        "row": row,
+                        "col": wrapped_column,
+                        "slot": slot,
+                        "delta": direction,
+                    },
+                    locks,
+                )
+        self.matrix = result
+        return self.matrix
+
+
+
+
+def __getattr__(name):
+    if name == "MHNCalculator":
+        from calculator import MHNCalculator
+
+        return MHNCalculator
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

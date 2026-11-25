@@ -19,7 +19,8 @@
           "objects": 3
         }
       ],
-      "objects": 9
+      "objects": 9,
+      "lockNoThrows": true
     }
   ]
 }
