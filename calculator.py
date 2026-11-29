@@ -7,12 +7,10 @@ from urllib.parse import parse_qs
 from mhn import (
     HELP_DOCUMENTATION,
     MHN,
-    apply_local_translation,
     as_index,
     as_number,
     is_non_negative_integer,
     lcm,
-    locked_tuples,
     read_destination,
 )
 
@@ -27,6 +25,34 @@ def coordinate_key(point):
             "Permutation coordinates must contain non-negative integer indices."
         )
     return tuple(point + [0] * (3 - len(point)))
+
+
+def analyze_state_sequence(state_sequence, mux_max):
+    """Classify states using the project's ground-state definition."""
+    if state_sequence is None:
+        return None
+
+    ground_state_indices = []
+    for state_index, state in enumerate(state_sequence):
+        is_ground_state = True
+        for row in state:
+            if any(count > mux_max for count in row):
+                is_ground_state = False
+                break
+            if any(count < mux_max for count in row[:-1]):
+                is_ground_state = False
+                break
+        if is_ground_state:
+            ground_state_indices.append(state_index)
+
+    return {
+        "groundStateIndices": ground_state_indices,
+        "groundStateLabels": [
+            "S0'" if index == len(state_sequence) - 1 else f"S{index}"
+            for index in ground_state_indices
+        ],
+        "isExcitedStatePattern": not ground_state_indices,
+    }
 
 
 def expand_row_translation(operation, cols, mux_max, locked_coordinates):
@@ -310,10 +336,10 @@ class MHNCalculator:
                     destination = read_destination(value, row_index)
                     if destination != row_index or isinstance(destination, str):
                         has_explicit_destinations = True
-                        if isinstance(destination, (int, float)):
-                            destination = int(destination)
-                            if 0 <= destination < len(self.matrix):
-                                incoming[destination] += 1
+                    if isinstance(destination, (int, float)):
+                        destination = int(destination)
+                        if 0 <= destination < len(self.matrix):
+                            incoming[destination] += 1
 
         row_balance = (
             all(
@@ -400,12 +426,10 @@ class MHNCalculator:
         )
 
     def apply_local_translation(self, operation, locked_coordinates=None):
-        if locked_coordinates is None:
-            locked_coordinates = self.locked_coordinates
-        self.matrix = apply_local_translation(
-            self.matrix, operation, locked_coordinates
+        return self.mhn.apply_local_translation(
+            operation,
+            locked_coordinates,
         )
-        return self.matrix
 
     def apply_row_translation(self, operation, locked_coordinates=None):
         return self.mhn.apply_row_translation(
@@ -414,7 +438,7 @@ class MHNCalculator:
         )
 
     def locked_tuples(self):
-        return locked_tuples(self.matrix)
+        return self.mhn.locked_tuples()
 
     def apply_slow_fast(self, operation):
         row_specs = operation.get("rows")
@@ -707,6 +731,51 @@ class MHNCalculator:
                 "objectCount": result["objects"],
             },
         }
+        state_sequence_supported = (
+            result["integerCount"] and result["rowBalance"] is not False
+        )
+        if state_sequence_supported:
+            for row_index, row in enumerate(matrix):
+                for column in row:
+                    for value in column:
+                        pair = value if isinstance(value, list) else [row_index, value]
+                        height = as_number(pair[1] if len(pair) > 1 else 0, 0)
+                        destination = read_destination(value, row_index)
+                        if (
+                            height < 0
+                            or not height.is_integer()
+                            or (
+                                height != 0
+                                and (
+                                    not isinstance(destination, (int, float))
+                                    or not float(destination).is_integer()
+                                    or not 0 <= int(destination) < rows
+                                )
+                            )
+                        ):
+                            state_sequence_supported = False
+                            break
+                    if not state_sequence_supported:
+                        break
+                if not state_sequence_supported:
+                    break
+        state_sequence = (
+            self.mhn.find_state_sequence() if state_sequence_supported else None
+        )
+        response["stateSequence"] = (
+            [state.state for state in state_sequence]
+            + [copy.deepcopy(state_sequence[0].state)]
+            if state_sequence is not None
+            else None
+        )
+        response["stateAnalysis"] = analyze_state_sequence(
+            response["stateSequence"], mux_max
+        )
+        response["stateBalls"] = (
+            self.mhn.find_state_trajectories(state_sequence)
+            if state_sequence is not None
+            else None
+        )
         response["rowNames"] = self.row_names_for_operations(operations, rows)
         response["lockedTuples"] = [
             list(point) for point in sorted(locked_coordinates)

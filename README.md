@@ -44,6 +44,43 @@ Help button displays human-readable GUI instructions and API usage.
 The Load Pattern and Load Template buttons list `.mhn` files from `patterns`
 and `patterns/templates`, respectively.
 
+After calculating a pattern, the matrix panel also displays its state sequence
+as per-row time-bucket vectors. Each ball receives a distinct color and stable
+label across states; click a ball to highlight that ball's path through the
+sequence. The final `S0'` row shows ball positions after one full period, making
+the permutation from the initial state visible. The API response's
+`stateAnalysis` field identifies ground states and whether the pattern is
+excited (it never transitions through a ground state). State analysis is unavailable
+when object counts are non-integral,
+row flows are unbalanced, or throws have negative/non-integer heights or
+invalid destinations. A state sequence may still be shown without ball
+identities if the throws cannot be matched to the state transitions.
+
+## AI pattern analysis
+
+The browser includes an MHN expert chat panel. It sends questions, bounded chat
+history, and the current payload to `POST /ai/analyze`; the server recalculates
+the payload and provides the resulting pattern data to the configured OpenAI
+model. It also provides `MHN.md`, `MHN_STATE.md`, and this README as background
+reference documentation on every request. Configure both values in
+`secrets/.env`, located in the parent directory of `server.py`:
+
+```dotenv
+OPENAI_API_KEY=your-api-key
+OPENAI_MODEL=your-model-name
+```
+
+Keep that `.env` file private and untracked. The API key is used only by the
+server and is never sent to the browser. The AI endpoint is public and does not
+require authentication. It limits request bodies to 64 KiB, questions to
+2,000 characters, history to 20 messages, and analyzed matrices to 50,000
+slots. These input limits do not replace provider-side spending limits or
+deployment-level rate limiting. AI settings are read from the parent-level
+`secrets/.env` for each analysis request; non-empty environment variables set
+by the hosting platform take precedence. Completion generation is capped at
+8,000 tokens to allow more difficult questions; actual usage depends on the
+model's reasoning and answer length.
+
 The calculation engine is exposed as `calculator.MHNCalculator` for Python callers:
 
 ```python

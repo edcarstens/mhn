@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import Mock, patch
 
 import calculator as calculator_module
 import mhn
@@ -181,6 +182,14 @@ class RowTranslationTests(unittest.TestCase):
 
 
 class PermutationTests(unittest.TestCase):
+    def test_mhn_validates_coordinates(self):
+        calculator_mhn = mhn.MHN(rows=1, cols=2, muxMax=2)
+
+        self.assertTrue(calculator_mhn.valid_coordinate((0, 1, 1)))
+        self.assertFalse(calculator_mhn.valid_coordinate((0, 2, 0)))
+        self.assertFalse(calculator_mhn.valid_coordinate((1, 0, 0)))
+        self.assertFalse(calculator_mhn.valid_coordinate((0, 0, 2)))
+
     def test_mhn_object_owns_permutation_operation(self):
         matrix = build_matrix(1, 3, 1)
         matrix[0][0][0] = [0, 2]
@@ -392,6 +401,15 @@ class PermutationTests(unittest.TestCase):
 
 
 class SlowFastTests(unittest.TestCase):
+    def test_mhn_finds_locked_no_throw_tuples(self):
+        calculator_mhn = mhn.MHN(rows=1, cols=3, muxMax=1)
+        calculator_mhn.matrix[0][1][0] = [0, 2]
+
+        self.assertEqual(
+            calculator_mhn.locked_tuples(),
+            {(0, 0, 0), (0, 2, 0)},
+        )
+
     def test_instance_slow_fast_updates_matrix_and_dimensions(self):
         calculator = mhn.MHNCalculator(rows=1, cols=6, muxMax=2)
 
@@ -671,6 +689,331 @@ class MHNCalculatorTests(unittest.TestCase):
         self.assertEqual(mhn_file.status_code, 200)
         self.assertEqual(result.status_code, 200)
         self.assertEqual(result.get_json()["period"], 2)
+
+    def test_calculation_includes_state_sequence(self):
+        payload = {
+            "rows": 1,
+            "cols": 3,
+            "ops": [
+                {"op": "local", "row": 0, "col": column, "delta": 1}
+                for column in range(3)
+            ],
+        }
+
+        result = mhn.MHNCalculator().calculate(payload)
+
+        self.assertEqual(
+            result["stateSequence"],
+            [
+                [[1, 1, 1]],
+                [[1, 1, 1]],
+                [[1, 1, 1]],
+                [[1, 1, 1]],
+            ],
+        )
+        self.assertEqual(
+            result["stateBalls"],
+            [
+                [[[0], [1], [2]]],
+                [[[1], [2], [0]]],
+                [[[2], [0], [1]]],
+                [[[0], [1], [2]]],
+            ],
+        )
+        self.assertFalse(result["stateAnalysis"]["isExcitedStatePattern"])
+        self.assertEqual(
+            result["stateAnalysis"]["groundStateLabels"],
+            ["S0", "S1", "S2", "S0'"],
+        )
+
+    def test_cross_row_swap_counts_same_row_landings_in_state_validation(self):
+        payload = {
+            "rows": 2,
+            "cols": 2,
+            "muxMax": 1,
+            "ops": [
+                {
+                    "op": "slowFast",
+                    "rows": [
+                        {"count": 2, "syncBeat": 0, "objects": 1},
+                        {"count": 2, "syncBeat": 0, "objects": 1},
+                    ],
+                },
+                {
+                    "op": "permute",
+                    "cycles": [[[0, 0, 0], [1, 0, 0]]],
+                },
+            ],
+        }
+
+        result = mhn.MHNCalculator().calculate(payload)
+
+        self.assertTrue(result["rowBalance"])
+        self.assertIsNotNone(result["stateSequence"])
+        self.assertIsNotNone(result["stateBalls"])
+
+    def test_state_analysis_identifies_excited_6_1_2_pattern(self):
+        pattern = mhn.MHN(matrix=[[[[0, 6]], [[0, 1]], [[0, 2]]]])
+        states = [state.state for state in pattern.find_state_sequence()]
+        states.append(states[0])
+
+        analysis = calculator_module.analyze_state_sequence(states, mux_max=1)
+
+        self.assertEqual(analysis["groundStateIndices"], [])
+        self.assertTrue(analysis["isExcitedStatePattern"])
+
+    def test_s0_prime_shows_ball_permutation_after_one_period(self):
+        result = mhn.MHNCalculator().calculate({
+            "rows": 3,
+            "cols": 12,
+            "muxMax": 1,
+            "ops": [{
+                "op": "slowFast",
+                "rows": [
+                    {"name": "A", "count": 3, "syncBeat": 0, "objects": 3},
+                    {"name": "B", "count": 4, "syncBeat": 0, "objects": 3},
+                ],
+                "objects": 9,
+                "lockNoThrows": True,
+            }],
+        })
+
+        self.assertEqual(len(result["stateSequence"]), result["period"] + 1)
+        self.assertEqual(result["stateSequence"][-1], result["stateSequence"][0])
+        self.assertNotEqual(result["stateBalls"][-1], result["stateBalls"][0])
+
+    def test_calculation_omits_state_sequence_for_negative_throw_heights(self):
+        result = mhn.MHNCalculator().calculate({
+            "rows": 1,
+            "cols": 1,
+            "ops": [{"op": "local", "row": 0, "col": 0, "delta": -1}],
+        })
+
+        self.assertIsNone(result["stateSequence"])
+
+    def test_ai_analyze_uses_current_pattern_and_history(self):
+        client = server.app.test_client()
+        openai_client = Mock()
+        openai_client.chat.completions.create.return_value.choices = [
+            Mock(message=Mock(content="This pattern has one row."))
+        ]
+        request_payload = {
+            "question": "Explain this pattern.",
+            "payload": {"rows": 1, "cols": 3, "muxMax": 1, "ops": []},
+            "history": [{"role": "user", "content": "What is MHN?"}],
+        }
+
+        with patch.dict(
+            server.os.environ,
+            {"OPENAI_API_KEY": "test-key", "OPENAI_MODEL": "test-model"},
+        ):
+            with patch(
+                "server.OpenAI", return_value=openai_client
+            ) as openai_constructor:
+                response = client.post("/ai/analyze", json=request_payload)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), {"answer": "This pattern has one row."})
+        call = openai_client.chat.completions.create.call_args.kwargs
+        self.assertEqual(call["model"], "test-model")
+        self.assertEqual(
+            call["max_completion_tokens"], server.MAX_AI_COMPLETION_TOKENS
+        )
+        self.assertIn("MHN.md", call["messages"][1]["content"])
+        self.assertIn("2D matrix of hand/throw pairs", call["messages"][1]["content"])
+        self.assertIn("MHN_STATE.md", call["messages"][1]["content"])
+        self.assertIn("Ground State", call["messages"][1]["content"])
+        self.assertIn("README.md", call["messages"][1]["content"])
+        self.assertIn("AI pattern analysis", call["messages"][1]["content"])
+        self.assertIn('"cols": 3', call["messages"][2]["content"])
+        self.assertIn('"stateSequence"', call["messages"][2]["content"])
+        self.assertIn('"stateAnalysis"', call["messages"][2]["content"])
+        self.assertIn("authoritative facts", call["messages"][0]["content"])
+        self.assertEqual(call["messages"][3], request_payload["history"][0])
+
+    def test_ai_analyze_requires_credentials_and_model(self):
+        client = server.app.test_client()
+
+        with patch.dict(
+            server.os.environ,
+            {"OPENAI_API_KEY": "", "OPENAI_MODEL": ""},
+        ):
+            response = client.post(
+                "/ai/analyze",
+                json={"question": "Explain it.", "payload": {"rows": 1, "cols": 1}},
+            )
+
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("OPENAI_API_KEY", response.get_json()["error"])
+
+    def test_ai_analyze_loads_credentials_from_project_dotenv(self):
+        client = server.app.test_client()
+        openai_client = Mock()
+        openai_client.chat.completions.create.return_value.choices = [
+            Mock(message=Mock(content="Configured from dotenv."))
+        ]
+        with patch.dict(
+            server.os.environ,
+            {"OPENAI_API_KEY": "", "OPENAI_MODEL": ""},
+        ):
+            with patch(
+                "server.dotenv_values",
+                return_value={
+                    "OPENAI_API_KEY": "dotenv-test-key",
+                    "OPENAI_MODEL": "dotenv-test-model",
+                },
+            ):
+                with patch(
+                    "server.OpenAI", return_value=openai_client
+                ) as openai_constructor:
+                    response = client.post(
+                        "/ai/analyze",
+                        json={
+                            "question": "Explain it.",
+                            "payload": {"rows": 1, "cols": 1},
+                        },
+                    )
+
+        self.assertEqual(response.status_code, 200)
+        openai_constructor.assert_called_once_with(api_key="dotenv-test-key")
+        self.assertEqual(
+            openai_client.chat.completions.create.call_args.kwargs["model"],
+            "dotenv-test-model",
+        )
+
+    def test_ai_analyze_reports_empty_completion_reason(self):
+        client = server.app.test_client()
+        openai_client = Mock()
+        openai_client.chat.completions.create.return_value.choices = [
+            Mock(
+                message=Mock(content=None, refusal=None),
+                finish_reason="length",
+            )
+        ]
+        with patch.dict(
+            server.os.environ,
+            {"OPENAI_API_KEY": "test-key", "OPENAI_MODEL": "test-model"},
+        ):
+            with patch("server.OpenAI", return_value=openai_client):
+                response = client.post(
+                    "/ai/analyze",
+                    json={
+                        "question": "Explain it.",
+                        "payload": {"rows": 1, "cols": 1},
+                    },
+                )
+
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("finish reason: length", response.get_json()["error"])
+        self.assertEqual(
+            openai_client.chat.completions.create.call_args.kwargs[
+                "max_completion_tokens"
+            ],
+            server.MAX_AI_COMPLETION_TOKENS,
+        )
+
+    def test_ai_analyze_returns_provider_refusal_text(self):
+        client = server.app.test_client()
+        openai_client = Mock()
+        openai_client.chat.completions.create.return_value.choices = [
+            Mock(
+                message=Mock(content=None, refusal="I can't help with that request."),
+                finish_reason="stop",
+            )
+        ]
+        with patch.dict(
+            server.os.environ,
+            {"OPENAI_API_KEY": "test-key", "OPENAI_MODEL": "test-model"},
+        ):
+            with patch("server.OpenAI", return_value=openai_client):
+                response = client.post(
+                    "/ai/analyze",
+                    json={
+                        "question": "Explain it.",
+                        "payload": {"rows": 1, "cols": 1},
+                    },
+                )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.get_json()["answer"],
+            "I can't help with that request.",
+        )
+
+    def test_ai_analyze_rejects_invalid_input_and_oversized_patterns(self):
+        client = server.app.test_client()
+        requests = [
+            ({"question": " ", "payload": {}}, 400),
+            (
+                {
+                    "question": "Explain it.",
+                    "payload": {"rows": 1, "cols": 1, "ops": [{"op": "invalid"}]},
+                },
+                400,
+            ),
+            (
+                {
+                    "question": "Explain it.",
+                    "payload": {"rows": 1, "cols": 1},
+                    "history": [{"role": "system", "content": "Not allowed"}],
+                },
+                400,
+            ),
+            (
+                {
+                    "question": "Explain it.",
+                    "payload": {"rows": 50001, "cols": 1},
+                },
+                413,
+            ),
+        ]
+
+        for request_payload, expected_status in requests:
+            with self.subTest(request_payload=request_payload):
+                response = client.post("/ai/analyze", json=request_payload)
+                self.assertEqual(response.status_code, expected_status)
+
+    def test_ai_analyze_rejects_oversized_request_body(self):
+        client = server.app.test_client()
+        response = client.post(
+            "/ai/analyze",
+            data=b" " * (server.MAX_AI_REQUEST_BYTES + 1),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 413)
+
+    def test_ai_analyze_maps_provider_errors_to_http_errors(self):
+        client = server.app.test_client()
+        request_payload = {
+            "question": "Explain it.",
+            "payload": {"rows": 1, "cols": 1},
+        }
+
+        class MockRateLimitError(Exception):
+            pass
+
+        class MockAPIError(Exception):
+            pass
+
+        for provider_error, expected_status in (
+            (MockRateLimitError, 429),
+            (MockAPIError, 502),
+        ):
+            with self.subTest(provider_error=provider_error.__name__):
+                openai_client = Mock()
+                openai_client.chat.completions.create.side_effect = provider_error()
+                with patch.dict(
+                    server.os.environ,
+                    {"OPENAI_API_KEY": "test-key", "OPENAI_MODEL": "test-model"},
+                ):
+                    with patch("server.OpenAI", return_value=openai_client):
+                        with patch.object(server, "RateLimitError", MockRateLimitError):
+                            with patch.object(server, "APIError", MockAPIError):
+                                response = client.post(
+                                    "/ai/analyze", json=request_payload
+                                )
+                self.assertEqual(response.status_code, expected_status)
 
     def test_pattern_and_template_library_routes(self):
         client = server.app.test_client()

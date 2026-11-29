@@ -2,7 +2,7 @@
 
 import copy
 import math
-
+from mhn_state import mhn_state
 
 HELP_DOCUMENTATION = {
     "service": "MHN Calculator",
@@ -22,6 +22,7 @@ HELP_DOCUMENTATION = {
         "getting_started": [
             "Edit the JSON payload in the text box, or load a sample.",
             "Click Calculate MHN to send the payload and display the matrix.",
+            "The state sequence is displayed below the matrix operation buttons when state analysis is supported.",
             "The Result panel shows the complete server response.",
         ],
         "matrix": [
@@ -101,9 +102,12 @@ HELP_DOCUMENTATION = {
         },
     },
     "response": {
-        "calculation": "Returns matrix, period, totals, row balance, operations, and row names.",
+        "calculation": "Returns matrix, period, totals, row balance, operations, row names, and state sequence/analysis when throw heights support state analysis.",
         "errors": "Invalid requests return HTTP 400 with an error string.",
         "matrix": "matrix[row][column][slot] is [destination_row, relative_throw_height], where destination_row is the landing row and relative_throw_height is the number of beats from the source column to the landing column.",
+        "stateSequence": "An array of states, each containing one ball-count vector per row, followed by S0' after one full period. It is null for non-integral object counts, unbalanced rows, negative/non-integer throw heights, or out-of-range destinations.",
+        "stateAnalysis": "For supported state sequences, reports the indices and labels of ground states and whether the pattern is excited (it never transitions through a ground state).",
+        "stateBalls": "For supported state sequences, an array parallel to stateSequence that lists stable zero-based ball IDs in each row/time bucket, including their permuted positions at S0'. It is null when individual balls cannot be matched to the pattern's throws.",
         "lockedTuples": "Coordinates [row, column, slot] of no-throw tuples locked by slowFast operations with lockNoThrows enabled.",
     },
 }
@@ -180,49 +184,6 @@ def coordinate(entry):
     return (values + [0, 0])[:3]
 
 
-def valid_coordinate(matrix, point):
-    row, column, slot = point
-    return (
-        0 <= row < len(matrix)
-        and 0 <= column < len(matrix[row])
-        and 0 <= slot < len(matrix[row][column])
-    )
-
-
-def apply_local_translation(matrix, operation, locked_coordinates=None):
-    """Translate one throw by one matrix period per delta."""
-    result = copy.deepcopy(matrix)
-    row = as_index(operation.get("row", operation.get("r", 0)), 0)
-    column = as_index(operation.get("col", operation.get("c", 0)), 0)
-    slot = as_index(operation.get("slot", operation.get("s", 0)), 0)
-    delta = as_number(operation.get("delta", operation.get("amount", 1)), 1)
-    if not float(delta).is_integer():
-        raise ValueError("Local translation delta must be an integer.")
-    delta *= len(result[0])
-    if 0 <= row < len(result) and 0 <= column < len(result[row]) and 0 <= slot < len(result[row][column]):
-        if (row, column, slot) in (locked_coordinates or set()):
-            raise ValueError("Local translation cannot change a locked tuple.")
-        target = result[row][column][slot]
-        destination = target[0] if isinstance(target, list) else row
-        height = target[1] if isinstance(target, list) else target
-        result[row][column][slot] = [destination, as_number(height, 0) + delta]
-    return result
-
-
-def locked_tuples(matrix):
-    """Return coordinates of source-row zero-height entries."""
-    return {
-        (row, column, slot)
-        for row, row_values in enumerate(matrix)
-        for column, entries in enumerate(row_values)
-        for slot, entry in enumerate(entries)
-        if isinstance(entry, list)
-        and len(entry) >= 2
-        and entry[0] == row
-        and as_number(entry[1], 0) == 0
-    }
-
-
 class MHN:
     """Stateful MHN matrix with operations that transform its entries."""
 
@@ -249,6 +210,118 @@ class MHN:
                 default=0,
             )
 
+    def sum_throws(self):
+        total = 0
+        for row in self.matrix:
+            for column in row:
+                for value in column:
+                    pair = value if isinstance(value, list) else [0, value]
+                    height = as_number(pair[1] if len(pair) > 1 else 0, 0)
+                    #print(f"height={height}")
+                    total += height
+        return total
+
+    def find_state_sequence(self):
+        """
+        Find the state sequence for MHN.
+        """
+        #print(self.cols)
+        total = self.sum_throws()
+        #print(f"total={total}")
+        nballs = int(total+0.1)//self.cols
+        #print(f"nballs={nballs}")
+        seq = []
+        state = mhn_state(rows=self.rows)
+        col = 0
+        seq_en = False
+        while (len(seq) < self.cols):
+            #print(f"col={col}")
+            #print(state.state)
+            throws = []
+            for row_index, row in enumerate(self.matrix):
+                row_throws = []
+                for entry in row[col]:
+                    pair = entry if isinstance(entry, list) else [row_index, entry]
+                    row_throws.append((int(pair[0]), int(pair[1])))
+                throws.append(row_throws)
+            state = state.make_throws(throws)
+            #print(f"state={state.state}")
+            col += 1
+            if col >= self.cols:
+                col = 0
+            if seq_en or (state.nballs() >= nballs) and (col == 0):
+                seq.append(state)
+                seq_en = True
+        return seq
+
+    def find_state_trajectories(self, state_sequence=None):
+        """Track ball identities through a supported state sequence."""
+        if state_sequence is None:
+            state_sequence = self.find_state_sequence()
+        if not state_sequence:
+            return None
+
+        next_ball_id = 0
+        current = []
+        for row in state_sequence[0].state:
+            row_balls = []
+            for count in row:
+                balls = list(range(next_ball_id, next_ball_id + count))
+                next_ball_id += count
+                row_balls.append(balls)
+            current.append(row_balls)
+
+        trajectories = [copy.deepcopy(current)]
+        for column in range(self.cols):
+            arrivals = [[] for _ in range(self.rows)]
+            for row_index, row in enumerate(self.matrix):
+                due_balls = current[row_index][0] if current[row_index] else []
+                throws = []
+                for entry in row[column]:
+                    pair = entry if isinstance(entry, list) else [row_index, entry]
+                    destination, height = int(pair[0]), int(pair[1])
+                    if height > 0:
+                        throws.append((destination, height))
+                if len(due_balls) != len(throws):
+                    return None
+
+                for ball_id, (destination, height) in zip(due_balls, throws):
+                    while len(arrivals[destination]) < height:
+                        arrivals[destination].append([])
+                    arrivals[destination][height - 1].append(ball_id)
+
+            next_state = []
+            for row_index in range(self.rows):
+                old_row = current[row_index]
+                new_row = []
+                bucket_count = max(len(old_row) - 1, len(arrivals[row_index]))
+                for bucket in range(bucket_count):
+                    balls = []
+                    if bucket + 1 < len(old_row):
+                        balls.extend(old_row[bucket + 1])
+                    if bucket < len(arrivals[row_index]):
+                        balls.extend(arrivals[row_index][bucket])
+                    new_row.append(balls)
+                while new_row and not new_row[-1]:
+                    new_row.pop()
+                next_state.append(new_row)
+
+            expected = state_sequence[(column + 1) % self.cols].state
+            for row_index, expected_row in enumerate(expected):
+                actual_row = [len(bucket) for bucket in next_state[row_index]]
+                while actual_row and actual_row[-1] == 0:
+                    actual_row.pop()
+                normalized_expected = list(expected_row)
+                while normalized_expected and normalized_expected[-1] == 0:
+                    normalized_expected.pop()
+                if actual_row != normalized_expected:
+                    return None
+
+            current = next_state
+            trajectories.append(copy.deepcopy(current))
+
+        return trajectories
+
     def build_matrix(self):
         self.matrix = [
             [
@@ -261,6 +334,59 @@ class MHN:
 
     def clone_matrix(self):
         return copy.deepcopy(self.matrix)
+
+    def valid_coordinate(self, point):
+        row, column, slot = point
+        return (
+            0 <= row < len(self.matrix)
+            and 0 <= column < len(self.matrix[row])
+            and 0 <= slot < len(self.matrix[row][column])
+        )
+
+    def locked_tuples(self):
+        """Return coordinates of source-row zero-height entries."""
+        return {
+            (row, column, slot)
+            for row, row_values in enumerate(self.matrix)
+            for column, entries in enumerate(row_values)
+            for slot, entry in enumerate(entries)
+            if isinstance(entry, list)
+            and len(entry) >= 2
+            and entry[0] == row
+            and as_number(entry[1], 0) == 0
+        }
+
+    def apply_local_translation(self, operation, locked_coordinates=None):
+        """Translate one throw by one matrix period per delta."""
+        locks = (
+            self.locked_coordinates
+            if locked_coordinates is None
+            else locked_coordinates
+        )
+        result = self.clone_matrix()
+        row = as_index(operation.get("row", operation.get("r", 0)), 0)
+        column = as_index(operation.get("col", operation.get("c", 0)), 0)
+        slot = as_index(operation.get("slot", operation.get("s", 0)), 0)
+        delta = as_number(operation.get("delta", operation.get("amount", 1)), 1)
+        if not float(delta).is_integer():
+            raise ValueError("Local translation delta must be an integer.")
+        delta *= len(result[0])
+        if (
+            0 <= row < len(result)
+            and 0 <= column < len(result[row])
+            and 0 <= slot < len(result[row][column])
+        ):
+            if (row, column, slot) in locks:
+                raise ValueError("Local translation cannot change a locked tuple.")
+            target = result[row][column][slot]
+            destination = target[0] if isinstance(target, list) else row
+            height = target[1] if isinstance(target, list) else target
+            result[row][column][slot] = [
+                destination,
+                as_number(height, 0) + delta,
+            ]
+        self.matrix = result
+        return self.matrix
 
     def apply_permutation_cycle(self, operation, locked_coordinates=None):
         """Permute entries while preserving their absolute landing times."""
@@ -291,7 +417,7 @@ class MHN:
             if not isinstance(cycle, list) or len(cycle) < 2:
                 continue
             points = [coordinate(entry) for entry in cycle]
-            if not all(valid_coordinate(result, point) for point in points):
+            if not all(self.valid_coordinate(point) for point in points):
                 continue
             if any(tuple(point) in locks for point in points):
                 raise ValueError("Permutation cannot involve locked tuples.")
@@ -329,6 +455,7 @@ class MHN:
             raise ValueError(f"Row translation row is out of range: {row}.")
 
         result = self.clone_matrix()
+        translation = MHN(matrix=result, locked_coordinates=locks)
         direction = 1 if delta > 0 else -1
         steps = abs(int(delta))
         for slot in range(
@@ -345,16 +472,15 @@ class MHN:
             complete_cycles, remaining_steps = divmod(steps, len(columns))
             if complete_cycles:
                 for column in columns:
-                    result = apply_local_translation(
-                        result,
+                    result = translation.apply_local_translation(
                         {
                             "row": row,
                             "col": column,
                             "slot": slot,
                             "delta": direction * complete_cycles,
-                        },
-                        locks,
+                        }
                     )
+                    translation.matrix = result
             for _ in range(remaining_steps):
                 cycle = [
                     [row, column, slot]
@@ -363,26 +489,20 @@ class MHN:
                         reverse=direction > 0,
                     )
                 ]
-                permutation = MHN(
-                    matrix=result,
-                    locked_coordinates=locks,
-                )
-                result = permutation.apply_permutation_cycle(
-                    {"cycles": [cycle]}
-                )
+                translation.matrix = result
+                result = translation.apply_permutation_cycle({"cycles": [cycle]})
                 wrapped_column = (
                     max(columns) if direction > 0 else min(columns)
                 )
-                result = apply_local_translation(
-                    result,
+                result = translation.apply_local_translation(
                     {
                         "row": row,
                         "col": wrapped_column,
                         "slot": slot,
                         "delta": direction,
-                    },
-                    locks,
+                    }
                 )
+                translation.matrix = result
         self.matrix = result
         return self.matrix
 

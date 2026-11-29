@@ -125,6 +125,82 @@
         cursor: pointer;
         text-decoration: underline;
       }
+      .ai-chat-history {
+        display: grid;
+        gap: 0.75rem;
+        max-height: 24rem;
+        overflow-y: auto;
+        margin: 0.75rem 0;
+      }
+      .ai-chat-message {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        padding: 0.75rem;
+        border-radius: 8px;
+        background: #f1f5f9;
+      }
+      .ai-chat-message.user {
+        background: #dbeafe;
+      }
+      #aiQuestion {
+        min-height: 4rem;
+        resize: vertical;
+      }
+      .state-sequence-wrap {
+        overflow-x: auto;
+        margin: 0.75rem 0 1rem;
+      }
+      .state-sequence {
+        border-collapse: collapse;
+        font-family: Consolas, monospace;
+        font-size: 0.85rem;
+        white-space: nowrap;
+      }
+      .state-sequence th,
+      .state-sequence td {
+        border: 1px solid #dfe3ee;
+        padding: 0.4rem 0.6rem;
+        text-align: left;
+      }
+      .state-sequence th {
+        background: #f1f5f9;
+      }
+      .state-bucket {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.2rem;
+        min-height: 1.8rem;
+        padding: 0.15rem 0.25rem;
+        border-radius: 6px;
+        vertical-align: middle;
+      }
+      .state-bucket + .state-bucket {
+        margin-left: 0.25rem;
+        border-left: 1px solid #cbd5e1;
+        border-radius: 0;
+      }
+      .state-ball {
+        width: 1.65rem;
+        height: 1.65rem;
+        padding: 0;
+        margin: 0;
+        border: 2px solid rgba(15, 23, 42, 0.25);
+        border-radius: 50%;
+        background: var(--ball-color);
+        color: white;
+        cursor: pointer;
+        font: 600 0.7rem Arial, sans-serif;
+        text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
+      }
+      .state-ball.trajectory-selected {
+        outline: 3px solid #111827;
+        outline-offset: 2px;
+      }
+      .state-empty {
+        min-width: 1rem;
+        color: #9ca3af;
+        text-align: center;
+      }
     </style>
   </head>
   <body>
@@ -152,6 +228,23 @@
         <button id="clearSelection" style="background:#6b7280; margin-left: 0.5rem;">Clear selection</button>
       </div>
       <div class="legend">When enabled, slow-fast no-throw tuples are locked. Select one unlocked tuple to use its row controls for a local translation by one period; otherwise the controls rotate unlocked tuples in that row. Select two or more tuples to permute them.</div>
+      <h3>State sequence</h3>
+      <div id="stateSequenceView" class="state-sequence-wrap" aria-live="polite">
+        <div class="small">Calculate a pattern to see its state sequence.</div>
+      </div>
+      <div class="small">Each colored ball keeps its identity across states. Click a ball to highlight its trajectory; numbers and labels identify the same ball.</div>
+    </div>
+
+    <div class="panel">
+      <h2>Ask the MHN expert</h2>
+      <div id="aiChatHistory" class="ai-chat-history" aria-live="polite"></div>
+      <form id="aiChatForm">
+        <label for="aiQuestion">Ask a question about the current pattern:</label>
+        <textarea id="aiQuestion" maxlength="2000" required></textarea>
+        <button id="aiAsk" type="submit" style="background:#0891b2;">Ask</button>
+        <button id="aiClear" type="button" style="background:#6b7280; margin-left:0.5rem;">Clear chat</button>
+        <div id="aiStatus" class="small" role="status"></div>
+      </form>
     </div>
 
     <div class="panel">
@@ -178,17 +271,111 @@
       const resultEl = document.getElementById('result');
       const payloadEl = document.getElementById('payload');
       const matrixViewEl = document.getElementById('matrixView');
+      const stateSequenceViewEl = document.getElementById('stateSequenceView');
       const helpDialog = document.getElementById('helpDialog');
       const helpContentEl = document.getElementById('helpContent');
       const libraryDialog = document.getElementById('libraryDialog');
       const libraryTitle = document.getElementById('libraryTitle');
       const libraryFiles = document.getElementById('libraryFiles');
+      const aiChatHistoryEl = document.getElementById('aiChatHistory');
+      const aiQuestionEl = document.getElementById('aiQuestion');
+      const aiStatusEl = document.getElementById('aiStatus');
+      const aiChatMessages = [];
       const selectedCells = new Set();
       let currentMatrix = [];
+      let currentStateSequence;
+      let currentStateBalls;
+      let selectedBallId = null;
       let lockedCells = new Set();
       let rowNames = [];
       const undoStack = [];
       const redoStack = [];
+
+      function renderAiChat() {
+        aiChatHistoryEl.replaceChildren();
+        for (const message of aiChatMessages) {
+          const element = document.createElement('div');
+          element.className = `ai-chat-message ${message.role}`;
+          element.textContent = message.content;
+          aiChatHistoryEl.appendChild(element);
+        }
+        aiChatHistoryEl.scrollTop = aiChatHistoryEl.scrollHeight;
+      }
+
+      document.getElementById('aiChatForm').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const question = aiQuestionEl.value.trim();
+        if (!question) {
+          aiStatusEl.textContent = 'Enter a question about the current pattern.';
+          return;
+        }
+
+        let payload;
+        try {
+          payload = JSON.parse(payloadEl.value);
+        } catch (error) {
+          aiStatusEl.textContent = `The current payload is not valid JSON: ${error.message}`;
+          return;
+        }
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+          aiStatusEl.textContent = 'The current payload must be a JSON object.';
+          return;
+        }
+
+        const askButton = document.getElementById('aiAsk');
+        askButton.disabled = true;
+        aiStatusEl.textContent = 'Analyzing the current pattern...';
+        try {
+          const response = await fetch('/ai/analyze', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              question,
+              payload,
+              history: aiChatMessages.slice(-20)
+            })
+          });
+          const responseText = await response.text();
+          let json;
+          try {
+            json = JSON.parse(responseText);
+          } catch (error) {
+            const contentType = response.headers.get('content-type') || 'unknown';
+            aiStatusEl.textContent =
+              `The server returned a non-JSON response (HTTP ${response.status}, ` +
+              `${contentType}). Check the PythonAnywhere error log for the traceback.`;
+            return;
+          }
+          if (!response.ok) {
+            aiStatusEl.textContent = json.error || `Request failed (HTTP ${response.status}).`;
+            return;
+          }
+          if (typeof json.answer !== 'string' || !json.answer.trim()) {
+            aiStatusEl.textContent = 'The server response did not contain an AI answer.';
+            return;
+          }
+          aiChatMessages.push(
+            { role: 'user', content: question },
+            { role: 'assistant', content: json.answer }
+          );
+          if (aiChatMessages.length > 20) {
+            aiChatMessages.splice(0, aiChatMessages.length - 20);
+          }
+          renderAiChat();
+          aiQuestionEl.value = '';
+          aiStatusEl.textContent = '';
+        } catch (error) {
+          aiStatusEl.textContent = `Request failed: ${error.message}`;
+        } finally {
+          askButton.disabled = false;
+        }
+      });
+
+      document.getElementById('aiClear').addEventListener('click', () => {
+        aiChatMessages.length = 0;
+        renderAiChat();
+        aiStatusEl.textContent = '';
+      });
 
       function formatHelp(documentation) {
         const lines = [
@@ -218,6 +405,12 @@
         return {
           payload: payloadEl.value,
           matrix: JSON.parse(JSON.stringify(currentMatrix)),
+          stateSequence: currentStateSequence === undefined || currentStateSequence === null
+            ? currentStateSequence
+            : JSON.parse(JSON.stringify(currentStateSequence)),
+          stateBalls: currentStateBalls === undefined || currentStateBalls === null
+            ? currentStateBalls
+            : JSON.parse(JSON.stringify(currentStateBalls)),
           lockedCells: [...lockedCells],
           rowNames: [...rowNames]
         };
@@ -239,7 +432,7 @@
         lockedCells = new Set(state.lockedCells || []);
         rowNames = [...(state.rowNames || [])];
         selectedCells.clear();
-        renderMatrix(state.matrix);
+        renderMatrix(state.matrix, state.stateSequence, state.stateBalls);
         updateHistoryButtons();
       }
 
@@ -247,8 +440,130 @@
         return rowNames[index] || String.fromCharCode(65 + index);
       }
 
-      function renderMatrix(matrix) {
+      function renderStateSequence(stateSequence, stateBalls) {
+        stateSequenceViewEl.replaceChildren();
+        if (stateSequence === undefined) {
+          const note = document.createElement('div');
+          note.className = 'small';
+          note.textContent = 'Calculate a pattern to see its state sequence.';
+          stateSequenceViewEl.appendChild(note);
+          return;
+        }
+        if (stateSequence === null) {
+          const note = document.createElement('div');
+          note.className = 'small';
+          note.textContent =
+            'State sequence is unavailable for non-integral object counts, unbalanced rows, negative or non-integer throw heights, or invalid destinations.';
+          stateSequenceViewEl.appendChild(note);
+          return;
+        }
+        if (!Array.isArray(stateSequence) || !stateSequence.length) {
+          const note = document.createElement('div');
+          note.className = 'small';
+          note.textContent = 'No state sequence is available.';
+          stateSequenceViewEl.appendChild(note);
+          return;
+        }
+        const hasTrajectories = Array.isArray(stateBalls);
+        if (!hasTrajectories) {
+          const note = document.createElement('div');
+          note.className = 'small';
+          note.textContent =
+            'State counts are available, but individual ball trajectories could not be matched.';
+          stateSequenceViewEl.appendChild(note);
+        }
+
+        const table = document.createElement('table');
+        table.className = 'state-sequence';
+        const header = document.createElement('tr');
+        const stateHeader = document.createElement('th');
+        stateHeader.scope = 'col';
+        stateHeader.textContent = 'State';
+        header.appendChild(stateHeader);
+        const rowCount = stateSequence.reduce(
+          (max, state) => Math.max(max, state.length),
+          0
+        );
+        for (let row = 0; row < rowCount; row++) {
+          const cell = document.createElement('th');
+          cell.scope = 'col';
+          cell.textContent = labelForRow(row);
+          header.appendChild(cell);
+        }
+        const thead = document.createElement('thead');
+        thead.appendChild(header);
+        table.appendChild(thead);
+
+        const tbody = document.createElement('tbody');
+        stateSequence.forEach((state, index) => {
+          const tableRow = document.createElement('tr');
+          const label = document.createElement('th');
+          label.scope = 'row';
+          label.textContent = index === stateSequence.length - 1
+            ? "S0'"
+            : `S${index}`;
+          tableRow.appendChild(label);
+          for (let row = 0; row < rowCount; row++) {
+            const cell = document.createElement('td');
+            const buckets = Array.isArray(state[row]) ? state[row] : [];
+            if (!hasTrajectories) {
+              cell.textContent = `[${buckets.join(', ')}]`;
+              tableRow.appendChild(cell);
+              continue;
+            }
+            const ballBuckets = stateBalls[index] && stateBalls[index][row]
+              ? stateBalls[index][row]
+              : [];
+            buckets.forEach((count, bucketIndex) => {
+              const bucket = document.createElement('span');
+              bucket.className = 'state-bucket';
+              bucket.title = `Row ${labelForRow(row)}, time bucket ${bucketIndex}`;
+              const balls = ballBuckets[bucketIndex] || [];
+              if (!balls.length) {
+                const empty = document.createElement('span');
+                empty.className = 'state-empty';
+                empty.textContent = '0';
+                bucket.appendChild(empty);
+              } else {
+                balls.forEach((ballId) => {
+                  const ball = document.createElement('button');
+                  ball.type = 'button';
+                  ball.className = 'state-ball';
+                  ball.textContent = String(ballId + 1);
+                  ball.title = `Ball ${ballId + 1}; select to highlight its path`;
+                  ball.setAttribute('aria-label', ball.title);
+                  ball.style.setProperty(
+                    '--ball-color',
+                    `hsl(${(ballId * 137.508) % 360} 68% 42%)`
+                  );
+                  if (selectedBallId === ballId) {
+                    ball.classList.add('trajectory-selected');
+                  }
+                  ball.addEventListener('click', () => {
+                    selectedBallId = selectedBallId === ballId ? null : ballId;
+                    renderStateSequence(currentStateSequence, currentStateBalls);
+                  });
+                  bucket.appendChild(ball);
+                });
+              }
+              cell.appendChild(bucket);
+            });
+            tableRow.appendChild(cell);
+          }
+          tbody.appendChild(tableRow);
+        });
+        table.appendChild(tbody);
+        stateSequenceViewEl.appendChild(table);
+      }
+
+      function renderMatrix(matrix, stateSequence, stateBalls) {
         currentMatrix = matrix;
+        if (arguments.length > 1) {
+          currentStateSequence = stateSequence;
+          currentStateBalls = stateBalls;
+          selectedBallId = null;
+        }
+        renderStateSequence(currentStateSequence, currentStateBalls);
         if (!Array.isArray(matrix) || !matrix.length) {
           matrixViewEl.innerHTML = '<div class="small">No matrix yet.</div>';
           return;
@@ -408,7 +723,7 @@
           selectedCells.clear();
           lockedCells = new Set((json.lockedTuples || []).map((point) => point.join(':')));
           rowNames = json.rowNames || rowNames;
-          renderMatrix(json.matrix || []);
+          renderMatrix(json.matrix || [], json.stateSequence, json.stateBalls);
         } catch (err) {
           resultEl.textContent = 'Request failed: ' + err.message;
         }
@@ -449,7 +764,7 @@
           selectedCells.clear();
           lockedCells = new Set((json.lockedTuples || []).map((point) => point.join(':')));
           rowNames = json.rowNames || rowNames;
-          renderMatrix(json.matrix || []);
+          renderMatrix(json.matrix || [], json.stateSequence, json.stateBalls);
         } catch (err) {
           resultEl.textContent = 'Request failed: ' + err.message;
         }
@@ -483,7 +798,7 @@
           commitHistory(before);
           lockedCells = new Set((json.lockedTuples || []).map((point) => point.join(':')));
           rowNames = json.rowNames || rowNames;
-          renderMatrix(json.matrix || []);
+          renderMatrix(json.matrix || [], json.stateSequence, json.stateBalls);
         } catch (err) {
           resultEl.textContent = 'Request failed: ' + err.message;
         }
@@ -518,7 +833,7 @@
           commitHistory(before);
           lockedCells = new Set((json.lockedTuples || []).map((point) => point.join(':')));
           rowNames = json.rowNames || rowNames;
-          renderMatrix(json.matrix || []);
+          renderMatrix(json.matrix || [], json.stateSequence, json.stateBalls);
         } catch (err) {
           resultEl.textContent = 'Request failed: ' + err.message;
         }
@@ -592,7 +907,7 @@
           selectedCells.clear();
           lockedCells = new Set((json.lockedTuples || []).map((point) => point.join(':')));
           rowNames = json.rowNames || [];
-          renderMatrix(json.matrix || []);
+          renderMatrix(json.matrix || [], json.stateSequence, json.stateBalls);
         } catch (err) {
           resultEl.textContent = 'Request failed: ' + err.message;
         }
