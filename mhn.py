@@ -231,10 +231,10 @@ class MHN:
         nballs = int(total+0.1)//self.cols
         #print(f"nballs={nballs}")
         seq = []
-        state = mhn_state(rows=self.rows)
+        state = mhn_state(rows=self.rows, muxMax=self.muxMax)
         col = 0
         seq_en = False
-        while (len(seq) < self.cols):
+        while (len(seq) < self.cols+1):
             #print(f"col={col}")
             #print(state.state)
             throws = []
@@ -253,74 +253,6 @@ class MHN:
                 seq.append(state)
                 seq_en = True
         return seq
-
-    def find_state_trajectories(self, state_sequence=None):
-        """Track ball identities through a supported state sequence."""
-        if state_sequence is None:
-            state_sequence = self.find_state_sequence()
-        if not state_sequence:
-            return None
-
-        next_ball_id = 0
-        current = []
-        for row in state_sequence[0].state:
-            row_balls = []
-            for count in row:
-                balls = list(range(next_ball_id, next_ball_id + count))
-                next_ball_id += count
-                row_balls.append(balls)
-            current.append(row_balls)
-
-        trajectories = [copy.deepcopy(current)]
-        for column in range(self.cols):
-            arrivals = [[] for _ in range(self.rows)]
-            for row_index, row in enumerate(self.matrix):
-                due_balls = current[row_index][0] if current[row_index] else []
-                throws = []
-                for entry in row[column]:
-                    pair = entry if isinstance(entry, list) else [row_index, entry]
-                    destination, height = int(pair[0]), int(pair[1])
-                    if height > 0:
-                        throws.append((destination, height))
-                if len(due_balls) != len(throws):
-                    return None
-
-                for ball_id, (destination, height) in zip(due_balls, throws):
-                    while len(arrivals[destination]) < height:
-                        arrivals[destination].append([])
-                    arrivals[destination][height - 1].append(ball_id)
-
-            next_state = []
-            for row_index in range(self.rows):
-                old_row = current[row_index]
-                new_row = []
-                bucket_count = max(len(old_row) - 1, len(arrivals[row_index]))
-                for bucket in range(bucket_count):
-                    balls = []
-                    if bucket + 1 < len(old_row):
-                        balls.extend(old_row[bucket + 1])
-                    if bucket < len(arrivals[row_index]):
-                        balls.extend(arrivals[row_index][bucket])
-                    new_row.append(balls)
-                while new_row and not new_row[-1]:
-                    new_row.pop()
-                next_state.append(new_row)
-
-            expected = state_sequence[(column + 1) % self.cols].state
-            for row_index, expected_row in enumerate(expected):
-                actual_row = [len(bucket) for bucket in next_state[row_index]]
-                while actual_row and actual_row[-1] == 0:
-                    actual_row.pop()
-                normalized_expected = list(expected_row)
-                while normalized_expected and normalized_expected[-1] == 0:
-                    normalized_expected.pop()
-                if actual_row != normalized_expected:
-                    return None
-
-            current = next_state
-            trajectories.append(copy.deepcopy(current))
-
-        return trajectories
 
     def build_matrix(self):
         self.matrix = [

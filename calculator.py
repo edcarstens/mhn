@@ -27,22 +27,14 @@ def coordinate_key(point):
     return tuple(point + [0] * (3 - len(point)))
 
 
-def analyze_state_sequence(state_sequence, mux_max):
+def analyze_state_sequence(state_sequence):
     """Classify states using the project's ground-state definition."""
     if state_sequence is None:
         return None
 
     ground_state_indices = []
     for state_index, state in enumerate(state_sequence):
-        is_ground_state = True
-        for row in state:
-            if any(count > mux_max for count in row):
-                is_ground_state = False
-                break
-            if any(count < mux_max for count in row[:-1]):
-                is_ground_state = False
-                break
-        if is_ground_state:
+        if state.is_ground_state():
             ground_state_indices.append(state_index)
 
     return {
@@ -763,16 +755,22 @@ class MHNCalculator:
             self.mhn.find_state_sequence() if state_sequence_supported else None
         )
         response["stateSequence"] = (
-            [state.state for state in state_sequence]
-            + [copy.deepcopy(state_sequence[0].state)]
+            [
+                [
+                    [
+                        len(slot) if isinstance(slot, list) else slot
+                        for slot in row
+                    ]
+                    for row in state.state
+                ]
+                for state in state_sequence
+            ]
             if state_sequence is not None
             else None
         )
-        response["stateAnalysis"] = analyze_state_sequence(
-            response["stateSequence"], mux_max
-        )
+        response["stateAnalysis"] = analyze_state_sequence(state_sequence)
         response["stateBalls"] = (
-            self.mhn.find_state_trajectories(state_sequence)
+            copy.deepcopy([state.state for state in state_sequence])
             if state_sequence is not None
             else None
         )

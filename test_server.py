@@ -4,6 +4,7 @@ from unittest.mock import Mock, patch
 import calculator as calculator_module
 import mhn
 import server
+from mhn_state import mhn_state
 
 
 def build_matrix(rows, cols, mux_max):
@@ -754,13 +755,52 @@ class MHNCalculatorTests(unittest.TestCase):
 
     def test_state_analysis_identifies_excited_6_1_2_pattern(self):
         pattern = mhn.MHN(matrix=[[[[0, 6]], [[0, 1]], [[0, 2]]]])
-        states = [state.state for state in pattern.find_state_sequence()]
-        states.append(states[0])
+        states = pattern.find_state_sequence()
 
-        analysis = calculator_module.analyze_state_sequence(states, mux_max=1)
+        analysis = calculator_module.analyze_state_sequence(states)
 
         self.assertEqual(analysis["groundStateIndices"], [])
         self.assertTrue(analysis["isExcitedStatePattern"])
+
+    def test_find_startup_throws_for_five_ball_9_1_siteswap(self):
+        pattern = mhn.MHN(matrix=[[[[0, 9]], [[0, 1]]]])
+        excited_state = pattern.find_state_sequence()[0]
+
+        startup_throws = excited_state.find_startup_throws()
+
+        self.assertEqual(
+            startup_throws,
+            [[[0, 6]], [[0, 7]], [[0, 8]]],
+        )
+        state = mhn_state(state=[[[1], [2], [3], [4], [5]]])
+        for beat in startup_throws:
+            state = state.make_throws([beat])
+        self.assertEqual(
+            [[len(slot) for slot in row] for row in state.state],
+            [[len(slot) for slot in row] for row in excited_state.state],
+        )
+
+    def test_find_state_sequence_preserves_multiplex_capacity(self):
+        pattern = mhn.MHN(matrix=[[[[0, 1], [0, 1]], [[0, 1], [0, 1]]]])
+
+        states = pattern.find_state_sequence()
+
+        self.assertTrue(states)
+        self.assertTrue(all(state.muxMax == 2 for state in states))
+        self.assertTrue(all(state.is_ground_state() for state in states))
+
+    def test_find_endup_throws_fills_lowest_vacancies_first(self):
+        pattern = mhn.MHN(matrix=[[[[0, 9]], [[0, 1]]]])
+        excited_state = pattern.find_state_sequence()[0]
+
+        endup_throws = excited_state.find_endup_throws()
+
+        self.assertEqual(endup_throws, [[[0, 2]], [[0, 3]], [[0, 4]]])
+        state = mhn_state(state=excited_state.state)
+        for beat in endup_throws:
+            state = state.make_throws([beat])
+        self.assertTrue(state.is_ground_state())
+        self.assertEqual(state.nballs(), excited_state.nballs())
 
     def test_s0_prime_shows_ball_permutation_after_one_period(self):
         result = mhn.MHNCalculator().calculate({
