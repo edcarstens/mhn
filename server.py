@@ -22,7 +22,7 @@ MAX_AI_CONTEXT_CHARACTERS = 20000
 MAX_AI_REFERENCE_CHARACTERS = 30000
 MAX_AI_MATRIX_SLOTS = 50000
 MAX_AI_COMPLETION_TOKENS = 8000
-AI_REFERENCE_FILES = ("MHN.md", "MHN_STATE.md", "README.md")
+AI_REFERENCE_FILES = ("MHN.md", "MHN_STATE.md", "MHN_RHYTHM.md", "README.md")
 
 load_dotenv(AI_ENV_PATH)
 
@@ -142,6 +142,10 @@ def analyze_mhn():
             "operations",
             "rowNames",
             "lockedTuples",
+            "rhythm",
+            "rhythmEncoding",
+            "mhnIn",
+            "mhnOut",
             "stateSequence",
             "stateAnalysis",
         )

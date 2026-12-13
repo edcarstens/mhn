@@ -124,6 +124,20 @@ def _compact_payload(payload):
                 else set()
             )
             expanded_operations.append(operation)
+        elif operation_type in ("MHN_Rhythm", "mhnRhythm", "mhn_rhythm"):
+            setup = MHNCalculator(current_rows, current_cols, current_mux_max)
+            setup.apply_mhn_rhythm(operation, simplified)
+            current_rows, current_cols, current_mux_max = (
+                setup.rows,
+                setup.cols,
+                setup.muxMax,
+            )
+            locked_coordinates = (
+                setup.locked_tuples()
+                if operation.get("lockNoThrows", False)
+                else set()
+            )
+            expanded_operations.append(operation)
         elif operation_type in ("rowTranslation", "rowTranslate"):
             expanded_operations.extend(
                 expand_row_translation(
@@ -429,6 +443,9 @@ class MHNCalculator:
             locked_coordinates,
         )
 
+    def apply_mhn_rhythm(self, operation, payload=None):
+        return self.mhn.apply_mhn_rhythm(operation, payload)
+
     def locked_tuples(self):
         return self.mhn.locked_tuples()
 
@@ -573,7 +590,7 @@ class MHNCalculator:
         """Return a copy of the complete API and operation documentation."""
         return copy.deepcopy(HELP_DOCUMENTATION)
 
-    def apply_operation(self, operation, locked_coordinates=None):
+    def apply_operation(self, operation, locked_coordinates=None, payload=None):
         """Apply one operation to an MHN matrix.
 
         :param operation: Operation dictionary.
@@ -595,6 +612,8 @@ class MHNCalculator:
             return self.apply_row_translation(operation, locked_coordinates)
         if op in ("permute", "permutation", "permuteCycle", "permutationCycle"):
             return self.apply_permutation_cycle(operation, locked_coordinates)
+        if op in ("MHN_Rhythm", "mhnRhythm", "mhn_rhythm"):
+            return self.apply_mhn_rhythm(operation, payload)
         if op == "compact":
             return self.matrix
         if op == "slowFast":
@@ -673,17 +692,26 @@ class MHNCalculator:
         self.rows, self.cols, self.muxMax = rows, cols, mux_max
         self.build_matrix()
         locked_coordinates = set()
+        rhythm_details = None
         for operation in operations:
             operation_type = (
                 operation.get("op", operation.get("type", operation.get("kind")))
                 if isinstance(operation, dict)
                 else None
             )
-            self.apply_operation(
+            operation_result = self.apply_operation(
                 operation,
                 None if operation_type == "slowFast" else locked_coordinates,
+                payload,
             )
             if operation_type == "slowFast":
+                locked_coordinates = (
+                    self.locked_tuples()
+                    if operation.get("lockNoThrows", False)
+                    else set()
+                )
+            elif operation_type in ("MHN_Rhythm", "mhnRhythm", "mhn_rhythm"):
+                rhythm_details = operation_result
                 locked_coordinates = (
                     self.locked_tuples()
                     if operation.get("lockNoThrows", False)
@@ -778,6 +806,11 @@ class MHNCalculator:
         response["lockedTuples"] = [
             list(point) for point in sorted(locked_coordinates)
         ]
+        if rhythm_details is not None:
+            response["rhythm"] = rhythm_details["rhythm"]
+            response["rhythmEncoding"] = rhythm_details["rhythmEncoding"]
+            response["mhnIn"] = rhythm_details["mhnIn"]
+            response["mhnOut"] = rhythm_details["mhnOut"]
         if compact_requested:
             response["compactedPayload"] = payload
         return response

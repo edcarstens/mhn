@@ -2,6 +2,7 @@
 
 import copy
 import math
+from bisect import bisect_right
 from mhn_state import mhn_state
 
 HELP_DOCUMENTATION = {
@@ -28,7 +29,7 @@ HELP_DOCUMENTATION = {
         "matrix": [
             "Click a matrix entry to select or deselect it.",
             "When exactly one entry is selected, the controls in its row show +N and -N for the matrix period in columns and apply a local translation to that entry.",
-            "When lockNoThrows is enabled on slowFast, its no-throw tuples are locked and cannot be selected, translated, or permuted.",
+            "When lockNoThrows is enabled on slowFast or MHN_Rhythm, its no-throw tuples are locked and cannot be selected, translated, or permuted.",
             "Permute cycles two or more unlocked selected entries in their selection order.",
             "Otherwise, the row +1 and -1 buttons rotate unlocked tuples within each multiplex slot and adjust the wrapped tuple by one period.",
             "Clear selection removes all selected entries.",
@@ -50,6 +51,16 @@ HELP_DOCUMENTATION = {
         "help": {
             "request": {"op": "help"},
             "description": "Return this documentation dictionary.",
+        },
+        "MHN_Rhythm": {
+            "request": {
+                "op": "MHN_Rhythm",
+                "mhn": [3, 3, 4, 4, 1, 3, 3, 3, 4, 4, 1],
+                "rhythm": [2, 2, 1, 1, 1, 2, 2, 2, 1, 1, 1],
+            },
+            "description": "Convert an MHN expressed in rhythm-catch indices into a raw-beat MHN, inserting no-throw entries at beats without catches. Accepts one rhythm sequence shared by all rows or one sequence per row; lockNoThrows optionally locks generated no-throw entries.",
+            "fields": ["mhn", "rhythm", "lockNoThrows"],
+            "aliases": ["mhnRhythm", "mhn_rhythm"],
         },
         "cyclic": {
             "request": {"op": "cyclic", "shift": 1, "direction": "right"},
@@ -108,7 +119,7 @@ HELP_DOCUMENTATION = {
         "stateSequence": "An array of states, each containing one ball-count vector per row, followed by S0' after one full period. It is null for non-integral object counts, unbalanced rows, negative/non-integer throw heights, or out-of-range destinations.",
         "stateAnalysis": "For supported state sequences, reports the indices and labels of ground states and whether the pattern is excited (it never transitions through a ground state).",
         "stateBalls": "For supported state sequences, an array parallel to stateSequence that lists stable zero-based ball IDs in each row/time bucket, including their permuted positions at S0'. It is null when individual balls cannot be matched to the pattern's throws.",
-        "lockedTuples": "Coordinates [row, column, slot] of no-throw tuples locked by slowFast operations with lockNoThrows enabled.",
+        "lockedTuples": "Coordinates [row, column, slot] of no-throw tuples locked by slowFast or MHN_Rhythm operations with lockNoThrows enabled.",
     },
 }
 
@@ -263,6 +274,199 @@ class MHN:
             for row in range(self.rows)
         ]
         return self.matrix
+
+    def apply_mhn_rhythm(self, operation, payload=None):
+        """Encode a rhythm-aware MHN using raw-beat throw heights."""
+        payload = payload if isinstance(payload, dict) else {}
+        mhn_value = operation.get(
+            "mhn",
+            operation.get("MHN", operation.get(
+                "mhnIn",
+                operation.get("MHN_In", operation.get("input", payload.get("mhn"))),
+            )),
+        )
+        rhythm = operation.get(
+            "rhythm",
+            operation.get("rhythms", operation.get(
+                "rhythmIn",
+                operation.get("sequence", payload.get("rhythm")),
+            )),
+        )
+
+        if isinstance(mhn_value, dict):
+            if "matrix" in mhn_value:
+                mhn_value = mhn_value["matrix"]
+            elif "sequence" in mhn_value:
+                mhn_value = mhn_value["sequence"]
+        if isinstance(rhythm, dict):
+            rhythm = rhythm.get(
+                "sequence",
+                rhythm.get("rhythm", rhythm.get("values")),
+            )
+
+        if not isinstance(rhythm, list) or not rhythm:
+            raise ValueError("MHN_Rhythm requires a non-empty rhythm array.")
+        rhythm_sequences = (
+            rhythm
+            if all(isinstance(sequence, list) for sequence in rhythm)
+            else [rhythm]
+        )
+        normalized_rhythms = []
+        for sequence in rhythm_sequences:
+            if not sequence:
+                raise ValueError("Each MHN_Rhythm sequence must be non-empty.")
+            normalized_sequence = []
+            for value in sequence:
+                number = as_number(value, None)
+                if (
+                    number is None
+                    or not number.is_integer()
+                    or number <= 0
+                ):
+                    raise ValueError(
+                        "MHN_Rhythm rhythm values must be positive integers."
+                    )
+                normalized_sequence.append(int(number))
+            normalized_rhythms.append(normalized_sequence)
+
+        if isinstance(mhn_value, (int, float)):
+            mhn_value = [[mhn_value]]
+        if not isinstance(mhn_value, list) or not mhn_value:
+            raise ValueError("MHN_Rhythm requires a non-empty MHN array.")
+
+        normalized_matrix = []
+        if mhn_value and all(isinstance(entry, (int, float)) for entry in mhn_value):
+            normalized_matrix = [[
+                [0, as_number(entry, 0)]
+                for entry in mhn_value
+            ]]
+        else:
+            for row_index, row in enumerate(mhn_value):
+                if not isinstance(row, list):
+                    row = [row]
+                normalized_row = []
+                for entry in row:
+                    if isinstance(entry, list) and len(entry) >= 2:
+                        destination = as_number(entry[0], None)
+                        height = as_number(entry[1], 0)
+                    elif isinstance(entry, (int, float)):
+                        destination = row_index
+                        height = as_number(entry, 0)
+                    else:
+                        raise ValueError(
+                            "MHN_Rhythm MHN entries must be numbers or [destination, height] pairs."
+                        )
+                    if (
+                        destination is None
+                        or not float(destination).is_integer()
+                    ):
+                        raise ValueError(
+                            "MHN_Rhythm destination rows must be integers."
+                        )
+                    normalized_row.append([int(destination), height])
+                normalized_matrix.append(normalized_row)
+
+        if len(normalized_rhythms) == 1:
+            normalized_rhythms *= len(normalized_matrix)
+        elif len(normalized_rhythms) != len(normalized_matrix):
+            raise ValueError(
+                "MHN_Rhythm requires one rhythm sequence or one sequence per MHN row."
+            )
+
+        rhythm_starts = []
+        rhythm_periods = []
+        for row_index, (row, row_rhythm) in enumerate(
+            zip(normalized_matrix, normalized_rhythms)
+        ):
+            if len(row) != len(row_rhythm):
+                raise ValueError(
+                    "Each MHN row must contain one entry per rhythm value."
+                )
+            starts = []
+            row_period = 0
+            for duration in row_rhythm:
+                starts.append(row_period)
+                row_period += duration
+            rhythm_starts.append(starts)
+            rhythm_periods.append(row_period)
+
+        raw_period = 1
+        for row_period in rhythm_periods:
+            raw_period = lcm(raw_period, row_period)
+
+        encoded_matrix = []
+        for row_index, row in enumerate(normalized_matrix):
+            encoded_row = [[row_index, 0] for _ in range(raw_period)]
+            row_rhythm = normalized_rhythms[row_index]
+            row_starts = rhythm_starts[row_index]
+            row_period = rhythm_periods[row_index]
+            for column_index, entry in enumerate(row):
+                destination = entry[0]
+                height = as_number(entry[1], 0)
+                if not height.is_integer() or height < 0:
+                    raise ValueError(
+                        "MHN_Rhythm MHN heights must be non-negative integers."
+                    )
+                height = int(height)
+                if height == 0:
+                    continue
+                if not 0 <= destination < len(normalized_matrix):
+                    raise ValueError(
+                        "MHN_Rhythm destination row is out of range."
+                    )
+
+                destination_starts = rhythm_starts[destination]
+                destination_period = rhythm_periods[destination]
+                destination_event_count = len(destination_starts)
+                source_start = row_starts[column_index]
+                for source_cycle in range(raw_period // row_period):
+                    source_time = source_cycle * row_period + source_start
+                    destination_cycle, destination_offset = divmod(
+                        source_time,
+                        destination_period,
+                    )
+                    events_before = (
+                        destination_cycle * destination_event_count
+                        + bisect_right(destination_starts, destination_offset)
+                    )
+                    landing_event = events_before + height - 1
+                    landing_cycle, landing_index = divmod(
+                        landing_event,
+                        destination_event_count,
+                    )
+                    landing_time = (
+                        landing_cycle * destination_period
+                        + destination_starts[landing_index]
+                    )
+                    encoded_row[source_time][0] = destination
+                    encoded_row[source_time][1] = landing_time - source_time
+            encoded_matrix.append(encoded_row)
+
+        self.rows = len(encoded_matrix)
+        self.cols = raw_period
+        self.muxMax = 1
+        self.build_matrix()
+        for row_index, row in enumerate(encoded_matrix):
+            for column_index, entry in enumerate(row):
+                if column_index < self.cols:
+                    self.matrix[row_index][column_index][0] = entry
+
+        self.locked_coordinates = (
+            self.locked_tuples()
+            if operation.get("lockNoThrows", False)
+            else set()
+        )
+        rhythm_encoding = [
+            [entry[1] for entry in row]
+            for row in encoded_matrix
+        ]
+        return {
+            "matrix": self.matrix,
+            "rhythm": normalized_rhythms,
+            "rhythmEncoding": rhythm_encoding,
+            "mhnIn": copy.deepcopy(normalized_matrix),
+            "mhnOut": copy.deepcopy(encoded_matrix),
+        }
 
     def clone_matrix(self):
         return copy.deepcopy(self.matrix)

@@ -33,9 +33,10 @@ server and public port.
 
 The API accepts `GET /api?data=...` and `POST /api` JSON requests. Payloads use
 top-level `rows`, `cols`, `muxMax`, and `ops` fields. Supported operations are
-`cyclic`/`phaseShift`, `global`, `local`, `rowTranslation`, `permute`, and
-`slowFast`. A slow-fast operation can opt in to locking its no-throw tuples
-with `"lockNoThrows": true`; locked tuples cannot be translated or permuted.
+`cyclic`/`phaseShift`, `global`, `local`, `rowTranslation`, `permute`,
+`slowFast`, and `MHN_Rhythm`. `slowFast` and `MHN_Rhythm` operations can opt in
+to locking their no-throw tuples with `"lockNoThrows": true`; locked tuples
+cannot be translated or permuted.
 A `POST /api` request with
 `{"op": "help"}` (or an `ops` entry with `{"op": "help"}`) returns the
 complete API documentation as a dictionary.
@@ -127,14 +128,46 @@ optionally specify `destination` (defaulting to that row's index). Set
 `"lockNoThrows": true` on the `slowFast` operation to lock its remaining
 no-throw tuples; locking is disabled by default to preserve existing patterns.
 
+`MHN_Rhythm` encodes an MHN that uses rhythm-catch indices as raw-beat throw
+heights. Its `mhn` value is the input throw-height sequence (or matrix), with
+one entry per rhythm value, and `rhythm` gives the positive-integer duration
+of each catch interval. For multiple MHN rows, provide either one rhythm
+sequence to share across all rows or a list of rhythm sequences in row order.
+Cross-row throws land at the requested future catch in the destination row.
+If row rhythms have different total durations, the output period is their
+least common multiple. The operation fills beats without catches with
+no-throws:
+
+```json
+{
+  "rows": 1,
+  "cols": 16,
+  "ops": [
+    {
+      "op": "MHN_Rhythm",
+      "mhn": [3, 3, 4, 4, 1, 3, 3, 3, 4, 4, 1],
+      "rhythm": [2, 2, 1, 1, 1, 2, 2, 2, 1, 1, 1]
+    }
+  ]
+}
+```
+
+The response includes the input as `mhnIn`, the complete encoded raw-beat
+matrix (including no-throws) as `mhnOut`, and raw-beat throw heights including
+zeros as `rhythmEncoding`. For different rhythms per row, set `rhythm` to a
+list of sequences, for example `"rhythm": [[2, 1], [1, 1]]`. `mhn` and
+`rhythm` may also be supplied as top-level payload fields. Set
+`"lockNoThrows": true` on the operation to lock all no-throw matrix entries;
+the resulting coordinates are returned in `lockedTuples`.
+
 In the matrix view, click entries to select them. When exactly one entry is
 selected, the `+N` and `-N` controls in its row apply a local translation by
 one period. `Permute` applies a cycle permutation to two or more entries in
 their selection order. Permuting preserves
 absolute landing beats: each selected throw's source beat plus height is
 recomputed as a relative height at its new source beat. If `lockNoThrows` is
-enabled, slow-fast no-throw tuples are locked, and permutations involving a
-locked tuple are rejected.
+enabled on `slowFast` or `MHN_Rhythm`, no-throw tuples are locked, and
+permutations involving a locked tuple are rejected.
 
 `Compact` combines local translations and simplifies permutation sequences.
 Row translations are expanded into equivalent permutations over unlocked
@@ -171,9 +204,9 @@ the tuple that wraps into the highest unlocked column; `-1` performs the
 inverse ascending cycle and subtracts one period from the tuple that wraps into
 the lowest unlocked column. With every column unlocked, each tuple's height is
 adjusted by one as it cycles to the neighboring column, matching the former
-per-throw height change. Slow-fast no-throw tuples are locked at their matrix
-coordinates when `lockNoThrows` is enabled, displayed as locked, and excluded
-from selection. Direct
+per-throw height change. Slow-fast and rhythm no-throw tuples are locked at
+their matrix coordinates when `lockNoThrows` is enabled, displayed as locked,
+and excluded from selection. Direct
 API local translations, permutations, global translations, and cyclic shifts
 that would change a locked tuple are rejected. Cross-row throws do not disable
 row translations. Translation deltas must be integers. Undo and Redo restore

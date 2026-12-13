@@ -389,6 +389,45 @@ class PermutationTests(unittest.TestCase):
             )
         )
 
+    def test_compaction_expands_rhythm_row_translation_around_locked_zeros(self):
+        payload = {
+            "rows": 1,
+            "cols": 3,
+            "muxMax": 1,
+            "ops": [
+                {
+                    "op": "MHN_Rhythm",
+                    "mhn": [1, 1],
+                    "rhythm": [2, 1],
+                    "lockNoThrows": True,
+                },
+                {"op": "rowTranslation", "row": 0, "delta": 1},
+            ],
+        }
+
+        response = mhn.MHNCalculator().calculate(
+            {**payload, "compact": True}
+        )
+        expected = mhn.MHNCalculator().calculate(payload)
+
+        self.assertEqual(response["matrix"], expected["matrix"])
+        self.assertEqual(response["lockedTuples"], [[0, 1, 0]])
+        self.assertFalse(
+            any(
+                operation.get("op") in ("rowTranslation", "rowTranslate")
+                for operation in response["compactedPayload"]["ops"]
+            )
+        )
+        self.assertTrue(
+            all(
+                coordinate != [0, 1, 0]
+                for operation in response["compactedPayload"]["ops"]
+                if operation.get("op") == "permute"
+                for cycle in operation["cycles"]
+                for coordinate in cycle
+            )
+        )
+
     def test_local_translation_from_empty_row_keeps_source_destination(self):
         response = mhn.MHNCalculator().calculate(
             {
@@ -399,6 +438,218 @@ class PermutationTests(unittest.TestCase):
         )
 
         self.assertEqual(response["matrix"][1][0][0], [1, 2])
+
+
+class MHNRhythmTests(unittest.TestCase):
+    def test_example_mhn_rhythm_encoding(self):
+        response = mhn.MHNCalculator().calculate({
+            "rows": 1,
+            "cols": 16,
+            "muxMax": 1,
+            "ops": [{
+                "op": "MHN_Rhythm",
+                "mhn": [3, 3, 4, 4, 1, 3, 3, 3, 4, 4, 1],
+                "rhythm": [2, 2, 1, 1, 1, 2, 2, 2, 1, 1, 1],
+            }],
+        })
+
+        self.assertEqual(
+            [entry[0][1] for entry in response["matrix"][0]],
+            [5, 0, 4, 0, 5, 6, 1, 6, 0, 5, 0, 4, 0, 5, 6, 1],
+        )
+        self.assertEqual(
+            response["rhythmEncoding"],
+            [[5, 0, 4, 0, 5, 6, 1, 6, 0, 5, 0, 4, 0, 5, 6, 1]],
+        )
+        self.assertEqual(response["period"], 16)
+        self.assertTrue(response["integerCount"])
+        self.assertIsNotNone(response["stateSequence"])
+        self.assertEqual(
+            response["mhnOut"][0],
+            [
+                [0, 5], [0, 0], [0, 4], [0, 0], [0, 5], [0, 6], [0, 1],
+                [0, 6], [0, 0], [0, 5], [0, 0], [0, 4], [0, 0], [0, 5],
+                [0, 6], [0, 1],
+            ],
+        )
+
+    def test_mhn_rhythm_accepts_top_level_inputs(self):
+        response = mhn.MHNCalculator().calculate({
+            "rows": 1,
+            "cols": 3,
+            "mhn": [3, 1, 2],
+            "rhythm": [2, 1, 1],
+            "ops": [{"op": "MHN_Rhythm"}],
+        })
+
+        self.assertEqual(
+            [entry[0][1] for entry in response["matrix"][0]],
+            [4, 0, 1, 3],
+        )
+
+    def test_one_rhythm_sequence_is_shared_by_all_rows(self):
+        response = mhn.MHNCalculator().calculate({
+            "rows": 2,
+            "cols": 3,
+            "ops": [{
+                "op": "MHN_Rhythm",
+                "mhn": [
+                    [[1, 1], [1, 1]],
+                    [[0, 1], [0, 1]],
+                ],
+                "rhythm": [2, 1],
+            }],
+        })
+
+        self.assertEqual(response["period"], 3)
+        self.assertEqual(response["rhythm"], [[2, 1], [2, 1]])
+        self.assertEqual(
+            [
+                [entry[0][1] for entry in row]
+                for row in response["matrix"]
+            ],
+            [[2, 0, 1], [2, 0, 1]],
+        )
+        self.assertTrue(response["rowBalance"])
+
+    def test_row_rhythms_expand_to_common_period_for_a_valid_pattern(self):
+        response = mhn.MHNCalculator().calculate({
+            "rows": 2,
+            "cols": 12,
+            "ops": [{
+                "op": "MHN_Rhythm",
+                "mhn": [
+                    [[0, 1], [0, 1], [0, 1]],
+                    [[1, 1], [1, 1]],
+                ],
+                "rhythm": [[2, 1, 1], [2, 1]],
+            }],
+        })
+
+        self.assertEqual(response["period"], 12)
+        self.assertEqual(
+            [
+                [entry[0][1] for entry in row]
+                for row in response["matrix"]
+            ],
+            [
+                [2, 0, 1, 1, 2, 0, 1, 1, 2, 0, 1, 1],
+                [2, 0, 1] * 4,
+            ],
+        )
+        self.assertEqual(response["objects"], 2)
+        self.assertTrue(response["integerCount"])
+        self.assertIsNotNone(response["stateSequence"])
+
+    def test_cross_row_height_uses_destination_rhythm(self):
+        response = mhn.MHNCalculator().calculate({
+            "rows": 2,
+            "cols": 3,
+            "ops": [{
+                "op": "MHN_Rhythm",
+                "mhn": [
+                    [[1, 1], [0, 0]],
+                    [[1, 0], [1, 0]],
+                ],
+                "rhythm": [[2, 1], [1, 2]],
+            }],
+        })
+
+        self.assertEqual(response["matrix"][0][0][0], [1, 1])
+
+    def test_rhythm_no_throws_can_be_locked(self):
+        response = mhn.MHNCalculator().calculate({
+            "rows": 1,
+            "cols": 3,
+            "ops": [{
+                "op": "MHN_Rhythm",
+                "mhn": [1, 0],
+                "rhythm": [2, 1],
+                "lockNoThrows": True,
+            }],
+        })
+
+        self.assertEqual(response["lockedTuples"], [[0, 1, 0], [0, 2, 0]])
+        for operation in (
+            {"op": "local", "row": 0, "col": 1, "delta": 1},
+            {"op": "global", "delta": 1},
+            {"op": "permute", "cycles": [[0, 0], [0, 1]]},
+            {"op": "cyclic", "row": 0, "shift": 1},
+        ):
+            with self.subTest(operation=operation):
+                with self.assertRaisesRegex(ValueError, "locked"):
+                    mhn.MHNCalculator().calculate({
+                        "rows": 1,
+                        "cols": 3,
+                        "ops": [
+                            {
+                                "op": "MHN_Rhythm",
+                                "mhn": [1, 0],
+                                "rhythm": [2, 1],
+                                "lockNoThrows": True,
+                            },
+                            operation,
+                        ],
+                    })
+
+    def test_locked_rhythm_zeros_allow_permuting_nonzero_throws(self):
+        response = mhn.MHNCalculator().calculate({
+            "rows": 2,
+            "cols": 3,
+            "ops": [
+                {
+                    "op": "MHN_Rhythm",
+                    "mhn": [
+                        [[1, 1], [1, 1]],
+                        [[0, 1], [0, 1]],
+                    ],
+                    "rhythm": [2, 1],
+                    "lockNoThrows": True,
+                },
+                {
+                    "op": "permute",
+                    "cycles": [[0, 0, 0], [1, 0, 0]],
+                },
+            ],
+        })
+
+        self.assertEqual(response["matrix"][0][0][0], [0, 2.0])
+        self.assertEqual(response["matrix"][1][0][0], [1, 2.0])
+        self.assertEqual(response["lockedTuples"], [[0, 1, 0], [1, 1, 0]])
+
+    def test_rhythm_no_throws_are_unlocked_by_default(self):
+        response = mhn.MHNCalculator().calculate({
+            "rows": 1,
+            "cols": 3,
+            "ops": [{
+                "op": "MHN_Rhythm",
+                "mhn": [1, 0],
+                "rhythm": [2, 1],
+            }],
+        })
+
+        self.assertEqual(response["lockedTuples"], [])
+
+    def test_mhn_rhythm_rejects_invalid_rhythm_and_height(self):
+        for payload in (
+            {
+                "ops": [{
+                    "op": "MHN_Rhythm",
+                    "mhn": [3],
+                    "rhythm": [0],
+                }],
+            },
+            {
+                "ops": [{
+                    "op": "MHN_Rhythm",
+                    "mhn": [-1],
+                    "rhythm": [1],
+                }],
+            },
+        ):
+            with self.subTest(payload=payload):
+                with self.assertRaises(ValueError):
+                    mhn.MHNCalculator().calculate(payload)
 
 
 class SlowFastTests(unittest.TestCase):
