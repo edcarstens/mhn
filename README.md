@@ -13,6 +13,9 @@ python server.py
 
 Open <http://localhost:3000/>.
 
+See [MHN_DWELL.md](./MHN_DWELL.md) for the conceptual design of dwell windows
+and repeating row hand cycles.
+
 Install the web dependency first if needed:
 
 ```powershell
