@@ -38,6 +38,7 @@ HELP_DOCUMENTATION = {
             "Undo and Redo restore changes made through the matrix controls.",
             "Compact combines local translations and simplifies supported permutations, including row translations.",
             "Load Pattern and Load Template let you choose an MHN file and calculate it.",
+            "Open in Viewer opens the displayed matrix in JP; the viewer does not support multiplex throws, negative heights, or zero-height cross-row entries.",
         ],
         "notation": [
             "A matrix entry is [destination row, relative throw-height].",

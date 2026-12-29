@@ -48,6 +48,16 @@ Help button displays human-readable GUI instructions and API usage.
 The Load Pattern and Load Template buttons list `.mhn` files from `patterns`
 and `patterns/templates`, respectively.
 
+After calculating a pattern, **Open in Viewer** opens the displayed matrix in
+the [JP viewer](https://edcarstens.github.io/jp/) in a new tab. It uses the
+displayed row names and the viewer's default hand sequences. Calculate again
+after editing the payload to send the new result. The viewer does not support
+multiplex throws, negative or non-integer heights, or zero-height cross-row
+entries. Row names must be unique, start with a letter, contain only letters
+and digits, and identify a juggler (a lone `L` or `R` is not valid). The
+button also rejects row names that make a throw destination ambiguous to the
+viewer. The viewer may reject other patterns that cannot be played.
+
 After calculating a pattern, the matrix panel also displays its state sequence
 as per-row time-bucket vectors. Each ball receives a distinct color and stable
 label across states; click a ball to highlight that ball's path through the
@@ -228,3 +238,5 @@ Run the dependency-free regression tests with:
 ```powershell
 python -m unittest -v test_server.py
 ```
+
+Run the GUI integration tests with `node --test test_viewer.cjs`.

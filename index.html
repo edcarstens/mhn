@@ -223,10 +223,12 @@
       <h2>Matrix view</h2>
       <div id="matrixView" class="matrix-wrap"></div>
       <div>
+        <button id="openViewer" style="background:#0f766e;" disabled>Open in Viewer</button>
         <button id="permute" style="background:#7c3aed; margin-left: 0.5rem;">Permute</button>
         <button id="compact" style="background:#0369a1; margin-left: 0.5rem;">Compact</button>
         <button id="clearSelection" style="background:#6b7280; margin-left: 0.5rem;">Clear selection</button>
       </div>
+      <div id="viewerStatus" class="small" role="status"></div>
       <div class="legend">When enabled on slow-fast or rhythm patterns, no-throw tuples are locked. Select one unlocked tuple to use its row controls for a local translation by one period; otherwise the controls rotate unlocked tuples in that row. Select two or more tuples to permute them.</div>
       <h3>State sequence</h3>
       <div id="stateSequenceView" class="state-sequence-wrap" aria-live="polite">
@@ -440,6 +442,58 @@
         return rowNames[index] || String.fromCharCode(65 + index);
       }
 
+      function viewerPattern(matrix) {
+        const labels = matrix.map((_, index) => labelForRow(index));
+        if (labels.some((label) => !/^[A-Za-z][A-Za-z0-9]*$/.test(label) || /^[RL]$/i.test(label))) {
+          throw new Error('Viewer row names must start with a letter, contain only letters and digits, and identify a juggler.');
+        }
+        if (new Set(labels).size !== labels.length) {
+          throw new Error('Viewer row names must be unique.');
+        }
+        const groups = labels.map((label) => /[RL]$/i.test(label) ? label.slice(0, -1) : label);
+        const rows = matrix.map((row, source) => {
+          const throws = row.map((slots) => {
+            const active = [];
+            for (const [destination, height] of slots) {
+              if (!Number.isSafeInteger(destination) || destination < 0 || destination >= labels.length ||
+                  !Number.isSafeInteger(height) || height < 0) {
+                throw new Error('The viewer requires valid destinations and non-negative integer throw heights.');
+              }
+              if (height === 0 && destination !== source) {
+                throw new Error('The viewer cannot represent zero-height cross-row entries.');
+              }
+              if (height > 0) {
+                const token = `${labels[destination]}${height}`;
+                if (groups.some((group) => group.length > groups[destination].length &&
+                    token.startsWith(group) && /^\d+$/.test(token.slice(group.length)) &&
+                    Number(token.slice(group.length)) > 0)) {
+                  throw new Error('Viewer row names make a throw destination ambiguous; rename the rows.');
+                }
+                active.push(token);
+              }
+            }
+            if (active.length > 1) {
+              throw new Error('The viewer does not support multiplex throws.');
+            }
+            return active[0] || '0';
+          });
+          return `[${[labels[source], ...throws].join(', ')}]`;
+        });
+        return `[${rows.join(', ')}]`;
+      }
+
+      document.getElementById('openViewer').addEventListener('click', () => {
+        const status = document.getElementById('viewerStatus');
+        try {
+          const url = new URL('https://edcarstens.github.io/jp/');
+          url.searchParams.set('mhn', viewerPattern(currentMatrix));
+          window.open(url.toString(), '_blank', 'noopener,noreferrer');
+          status.textContent = '';
+        } catch (error) {
+          status.textContent = `Cannot open viewer: ${error.message}`;
+        }
+      });
+
       function renderStateSequence(stateSequence, stateBalls) {
         stateSequenceViewEl.replaceChildren();
         if (stateSequence === undefined) {
@@ -558,6 +612,8 @@
 
       function renderMatrix(matrix, stateSequence, stateBalls) {
         currentMatrix = matrix;
+        document.getElementById('openViewer').disabled = !Array.isArray(matrix) || !matrix.length;
+        document.getElementById('viewerStatus').textContent = '';
         if (arguments.length > 1) {
           currentStateSequence = stateSequence;
           currentStateBalls = stateBalls;
