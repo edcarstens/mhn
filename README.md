@@ -50,16 +50,31 @@ and `patterns/templates`, respectively.
 
 After calculating a pattern, **Open in Viewer** opens the displayed matrix in
 the [JP viewer](https://edcarstens.github.io/jp/) in a new tab. It uses the
-displayed row names and the viewer's default hand sequences. Calculate again
-after editing the payload to send the new result. The viewer does not support
+displayed row names and, by default, the viewer's hand sequences. **Viewer URL
+parameters** provides JP's optional parameters, including `hands` for custom
+hand sequences. The MHN pattern always comes from the calculated matrix.
+Parameters supplied in the calculator page's URL prefill these fields, and
+nonempty fields are sent to the viewer. Refer to the
+[JP documentation](https://github.com/edcarstens/jp#readme)
+for their formats and validation. Calculate again after editing the payload to
+send the new result. Fixed-choice settings use dropdowns. Nested Bounce and
+Club sections appear for their respective props. Their values are retained
+when switching props and sent only with the corresponding prop. The viewer does not support
 multiplex throws, negative or non-integer heights, or zero-height cross-row
 entries. Row names must be unique, start with a letter, contain only letters
 and digits, and identify a juggler (a lone `L` or `R` is not valid). The
 button also rejects row names that make a throw destination ambiguous to the
 viewer. The viewer may reject other patterns that cannot be played.
 
-After calculating a pattern, the matrix panel also displays its state sequence
-as per-row time-bucket vectors. Each ball receives a distinct color and stable
+Bounce matrix entries support one or two bounces and can specify `"direction"`
+and `"catchDirection"` as `"up"` or `"down"`; omit `catchDirection` to keep
+the viewer's automatic selection.
+
+The JSON result is hidden initially. Use **Show Results** and **Hide Results**
+to toggle it; errors remain visible when the result is hidden.
+
+After calculating a pattern, expand **State sequence** in the matrix panel to
+see its per-row time-bucket vectors. Each ball receives a distinct color and stable
 label across states; click a ball to highlight that ball's path through the
 sequence. The final `S0'` row shows ball positions after one full period, making
 the permutation from the initial state visible. The API response's

@@ -201,6 +201,35 @@
         color: #9ca3af;
         text-align: center;
       }
+      .viewer-options {
+        margin-top: 1rem;
+      }
+      .viewer-options-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+        gap: 0.75rem;
+        margin-top: 0.75rem;
+      }
+      .viewer-options-grid label {
+        display: grid;
+        gap: 0.25rem;
+      }
+      .viewer-options-grid input,
+      .viewer-options-grid select {
+        box-sizing: border-box;
+        width: 100%;
+      }
+      .prop-options {
+        margin-top: 1rem;
+        padding: 0.75rem;
+        border: 1px solid #dfe3ee;
+        border-radius: 8px;
+      }
+      #resultStatus {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        color: #b91c1c;
+      }
     </style>
   </head>
   <body>
@@ -223,18 +252,73 @@
       <h2>Matrix view</h2>
       <div id="matrixView" class="matrix-wrap"></div>
       <div>
-        <button id="openViewer" style="background:#0f766e;" disabled>Open in Viewer</button>
-        <button id="permute" style="background:#7c3aed; margin-left: 0.5rem;">Permute</button>
+        <button id="permute" style="background:#7c3aed;">Permute</button>
         <button id="compact" style="background:#0369a1; margin-left: 0.5rem;">Compact</button>
         <button id="clearSelection" style="background:#6b7280; margin-left: 0.5rem;">Clear selection</button>
       </div>
-      <div id="viewerStatus" class="small" role="status"></div>
       <div class="legend">When enabled on slow-fast or rhythm patterns, no-throw tuples are locked. Select one unlocked tuple to use its row controls for a local translation by one period; otherwise the controls rotate unlocked tuples in that row. Select two or more tuples to permute them.</div>
-      <h3>State sequence</h3>
-      <div id="stateSequenceView" class="state-sequence-wrap" aria-live="polite">
-        <div class="small">Calculate a pattern to see its state sequence.</div>
-      </div>
-      <div class="small">Each colored ball keeps its identity across states. Click a ball to highlight its trajectory; numbers and labels identify the same ball.</div>
+      <details class="viewer-options">
+        <summary>State sequence</summary>
+        <div id="stateSequenceView" class="state-sequence-wrap" aria-live="polite">
+          <div class="small">Calculate a pattern to see its state sequence.</div>
+        </div>
+        <div class="small">Each colored ball keeps its identity across states. Click a ball to highlight its trajectory; numbers and labels identify the same ball.</div>
+      </details>
+      <button id="openViewer" style="background:#0f766e;" disabled>Open in Viewer</button>
+      <div id="viewerStatus" class="small" role="status"></div>
+      <details class="viewer-options">
+        <summary>Viewer URL parameters</summary>
+        <p class="small">Optional. The calculated matrix is sent as the MHN pattern; blank fields use the viewer defaults. Bounce and club settings are sent only with their corresponding prop and retained when switching props.</p>
+        <div class="viewer-options-grid">
+          <label>Hand sequence rows (hands)<input id="viewer-hands" placeholder="[[A, R, L]]" spellcheck="false"></label>
+          <label>Catch sound (sound)
+            <select id="viewer-sound">
+              <option value="">Viewer default (off)</option>
+              <option value="1">On</option>
+              <option value="0">Off</option>
+            </select>
+          </label>
+          <label>Juggling object (prop)
+            <select id="viewer-prop">
+              <option value="">Viewer default (ball)</option>
+              <option value="ball">Ball</option>
+              <option value="club">Club</option>
+            </select>
+          </label>
+          <label>Camera view (view)
+            <select id="viewer-view">
+              <option value="">Viewer default</option>
+              <option value="overhead">Overhead</option>
+              <option value="juggler">Juggler</option>
+            </select>
+          </label>
+          <label>Scene (scene)
+            <select id="viewer-scene">
+              <option value="">Viewer default</option>
+              <option value="slide">Slide</option>
+            </select>
+          </label>
+          <label>Avatar URL (vrm)<input id="viewer-vrm" placeholder="VRM URL" spellcheck="false"></label>
+          <label>Juggler positions (juggler_positions)<input id="viewer-juggler_positions" placeholder="JSON" spellcheck="false"></label>
+          <label>Role permutations (role_permutations)<input id="viewer-role_permutations" placeholder="B,A" spellcheck="false"></label>
+          <label>Shoulder stand (shoulder_stand)<input id="viewer-shoulder_stand" placeholder="Juggler label" spellcheck="false"></label>
+        </div>
+        <details id="bounceOptions" class="prop-options">
+          <summary>Bounce</summary>
+          <div class="viewer-options-grid">
+            <label>Bounce matrix (bounce_matrix)<input id="viewer-bounce_matrix" placeholder="JSON" spellcheck="false"></label>
+            <label>Bounce restitution (bounce_restitution)<input id="viewer-bounce_restitution" placeholder="0 to 1" spellcheck="false"></label>
+            <label>Bounce friction (bounce_friction)<input id="viewer-bounce_friction" placeholder="Non-negative number" spellcheck="false"></label>
+          </div>
+          <div class="small">Bounce entries can specify 1 or 2 bounces and set "direction" and "catchDirection" to "up" or "down".</div>
+        </details>
+        <details id="clubOptions" class="prop-options">
+          <summary>Club</summary>
+          <div class="viewer-options-grid">
+            <label>Club rotations (club_rotations)<input id="viewer-club_rotations" placeholder="JSON" spellcheck="false"></label>
+          </div>
+        </details>
+      </details>
     </div>
 
     <div class="panel">
@@ -251,7 +335,11 @@
 
     <div class="panel">
       <h2>Result</h2>
-      <pre id="result">{}</pre>
+      <details id="resultsDropdown">
+        <summary id="toggleResults">Show Results</summary>
+        <pre id="result">{}</pre>
+      </details>
+      <div id="resultStatus" role="alert"></div>
     </div>
 
     <dialog id="helpDialog">
@@ -271,6 +359,9 @@
 
     <script>
       const resultEl = document.getElementById('result');
+      const resultStatusEl = document.getElementById('resultStatus');
+      const toggleResultsEl = document.getElementById('toggleResults');
+      const resultsDropdownEl = document.getElementById('resultsDropdown');
       const payloadEl = document.getElementById('payload');
       const matrixViewEl = document.getElementById('matrixView');
       const stateSequenceViewEl = document.getElementById('stateSequenceView');
@@ -292,6 +383,45 @@
       let rowNames = [];
       const undoStack = [];
       const redoStack = [];
+
+      resultsDropdownEl.addEventListener('toggle', () => {
+        toggleResultsEl.textContent = resultsDropdownEl.open ? 'Hide Results' : 'Show Results';
+      });
+
+      function setResult(value, isError = false) {
+        resultEl.textContent = value;
+        resultStatusEl.textContent = isError ? value : '';
+      }
+
+      const viewerParameters = [
+        'hands', 'sound', 'prop', 'view', 'scene', 'vrm', 'juggler_positions',
+        'role_permutations', 'shoulder_stand', 'club_rotations', 'bounce_matrix',
+        'bounce_restitution', 'bounce_friction'
+      ];
+      const initialViewerParameters = new URLSearchParams(window.location.search);
+      for (const name of viewerParameters) {
+        const value = initialViewerParameters.get(name);
+        if (value !== null) {
+          const input = document.getElementById(`viewer-${name}`);
+          if (input.tagName === 'SELECT' && ![...input.options].some((option) => option.value === value)) {
+            const option = document.createElement('option');
+            option.value = value;
+            option.textContent = `Unrecognized: ${value}`;
+            input.appendChild(option);
+          }
+          input.value = value;
+        }
+      }
+      const viewerPropEl = document.getElementById('viewer-prop');
+      const bounceOptionsEl = document.getElementById('bounceOptions');
+      const clubOptionsEl = document.getElementById('clubOptions');
+      function updatePropOptions() {
+        const isClub = viewerPropEl.value === 'club';
+        bounceOptionsEl.hidden = isClub;
+        clubOptionsEl.hidden = !isClub;
+      }
+      viewerPropEl.addEventListener('change', updatePropOptions);
+      updatePropOptions();
 
       function renderAiChat() {
         aiChatHistoryEl.replaceChildren();
@@ -487,6 +617,12 @@
         try {
           const url = new URL('https://edcarstens.github.io/jp/');
           url.searchParams.set('mhn', viewerPattern(currentMatrix));
+          for (const name of viewerParameters) {
+            if (viewerPropEl.value === 'club' && name.startsWith('bounce_')) continue;
+            if (viewerPropEl.value !== 'club' && name === 'club_rotations') continue;
+            const value = document.getElementById(`viewer-${name}`).value.trim();
+            if (value) url.searchParams.set(name, value);
+          }
           window.open(url.toString(), '_blank', 'noopener,noreferrer');
           status.textContent = '';
         } catch (error) {
@@ -721,7 +857,7 @@
           libraryTitle.textContent = title;
           libraryDialog.showModal();
         } catch (err) {
-          resultEl.textContent = `Could not list ${kind}: ${err.message}`;
+          setResult(`Could not list ${kind}: ${err.message}`, true);
         }
       }
 
@@ -745,7 +881,7 @@
           libraryDialog.close();
           document.getElementById('run').click();
         } catch (err) {
-          resultEl.textContent = `Could not load ${file}: ${err.message}`;
+          setResult(`Could not load ${file}: ${err.message}`, true);
         }
       });
 
@@ -755,7 +891,7 @@
         try {
           body = JSON.parse(payloadEl.value);
         } catch (err) {
-          resultEl.textContent = 'Invalid JSON: ' + err.message;
+          setResult('Invalid JSON: ' + err.message, true);
           return;
         }
 
@@ -771,17 +907,17 @@
           });
           const json = await response.json();
           if (!response.ok) {
-            resultEl.textContent = JSON.stringify(json, null, 2);
+            setResult(JSON.stringify(json, null, 2), true);
             return;
           }
-          resultEl.textContent = JSON.stringify(json, null, 2);
+          setResult(JSON.stringify(json, null, 2));
           commitHistory(before);
           selectedCells.clear();
           lockedCells = new Set((json.lockedTuples || []).map((point) => point.join(':')));
           rowNames = json.rowNames || rowNames;
           renderMatrix(json.matrix || [], json.stateSequence, json.stateBalls);
         } catch (err) {
-          resultEl.textContent = 'Request failed: ' + err.message;
+          setResult('Request failed: ' + err.message, true);
         }
       }
 
@@ -795,7 +931,7 @@
         try {
           body = JSON.parse(payloadEl.value);
         } catch (err) {
-          resultEl.textContent = 'Invalid JSON: ' + err.message;
+          setResult('Invalid JSON: ' + err.message, true);
           return;
         }
 
@@ -812,17 +948,17 @@
           });
           const json = await response.json();
           if (!response.ok) {
-            resultEl.textContent = JSON.stringify(json, null, 2);
+            setResult(JSON.stringify(json, null, 2), true);
             return;
           }
-          resultEl.textContent = JSON.stringify(json, null, 2);
+          setResult(JSON.stringify(json, null, 2));
           commitHistory(before);
           selectedCells.clear();
           lockedCells = new Set((json.lockedTuples || []).map((point) => point.join(':')));
           rowNames = json.rowNames || rowNames;
           renderMatrix(json.matrix || [], json.stateSequence, json.stateBalls);
         } catch (err) {
-          resultEl.textContent = 'Request failed: ' + err.message;
+          setResult('Request failed: ' + err.message, true);
         }
 
       }
@@ -833,7 +969,7 @@
         try {
           body = JSON.parse(payloadEl.value);
         } catch (err) {
-          resultEl.textContent = 'Invalid JSON: ' + err.message;
+          setResult('Invalid JSON: ' + err.message, true);
           return;
         }
         body.ops = Array.isArray(body.ops) ? body.ops : [];
@@ -846,17 +982,17 @@
           });
           const json = await response.json();
           if (!response.ok) {
-            resultEl.textContent = JSON.stringify(json, null, 2);
+            setResult(JSON.stringify(json, null, 2), true);
             return;
           }
           payloadEl.value = JSON.stringify(body, null, 2);
-          resultEl.textContent = JSON.stringify(json, null, 2);
+          setResult(JSON.stringify(json, null, 2));
           commitHistory(before);
           lockedCells = new Set((json.lockedTuples || []).map((point) => point.join(':')));
           rowNames = json.rowNames || rowNames;
           renderMatrix(json.matrix || [], json.stateSequence, json.stateBalls);
         } catch (err) {
-          resultEl.textContent = 'Request failed: ' + err.message;
+          setResult('Request failed: ' + err.message, true);
         }
       }
 
@@ -866,7 +1002,7 @@
         try {
           body = JSON.parse(payloadEl.value);
         } catch (err) {
-          resultEl.textContent = 'Invalid JSON: ' + err.message;
+          setResult('Invalid JSON: ' + err.message, true);
           return;
         }
 
@@ -879,19 +1015,19 @@
           });
           const json = await response.json();
           if (!response.ok) {
-            resultEl.textContent = JSON.stringify(json, null, 2);
+            setResult(JSON.stringify(json, null, 2), true);
             return;
           }
           const compacted = json.compactedPayload || body;
           delete compacted.compact;
           payloadEl.value = JSON.stringify(compacted, null, 2);
-          resultEl.textContent = JSON.stringify(json, null, 2);
+          setResult(JSON.stringify(json, null, 2));
           commitHistory(before);
           lockedCells = new Set((json.lockedTuples || []).map((point) => point.join(':')));
           rowNames = json.rowNames || rowNames;
           renderMatrix(json.matrix || [], json.stateSequence, json.stateBalls);
         } catch (err) {
-          resultEl.textContent = 'Request failed: ' + err.message;
+          setResult('Request failed: ' + err.message, true);
         }
       }
 
@@ -911,13 +1047,13 @@
           });
           const json = await response.json();
           if (!response.ok) {
-            resultEl.textContent = JSON.stringify(json, null, 2);
+            setResult(JSON.stringify(json, null, 2), true);
             return;
           }
           helpContentEl.textContent = formatHelp(json);
           helpDialog.showModal();
         } catch (err) {
-          resultEl.textContent = 'Request failed: ' + err.message;
+          setResult('Request failed: ' + err.message, true);
         }
       });
 
@@ -940,7 +1076,7 @@
         try {
           body = JSON.parse(input);
         } catch (err) {
-          resultEl.textContent = 'Invalid JSON: ' + err.message;
+          setResult('Invalid JSON: ' + err.message, true);
           return;
         }
 
@@ -953,10 +1089,10 @@
 
           const json = await response.json();
           if (!response.ok) {
-            resultEl.textContent = JSON.stringify(json, null, 2);
+            setResult(JSON.stringify(json, null, 2), true);
             return;
           }
-          resultEl.textContent = JSON.stringify(json, null, 2);
+          setResult(JSON.stringify(json, null, 2));
           undoStack.length = 0;
           redoStack.length = 0;
           updateHistoryButtons();
@@ -965,7 +1101,7 @@
           rowNames = json.rowNames || [];
           renderMatrix(json.matrix || [], json.stateSequence, json.stateBalls);
         } catch (err) {
-          resultEl.textContent = 'Request failed: ' + err.message;
+          setResult('Request failed: ' + err.message, true);
         }
       });
 
